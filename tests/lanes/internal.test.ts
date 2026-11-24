@@ -28,12 +28,14 @@ const playState = (withBuild: boolean): PlayLiveState => ({
   },
 });
 
-async function setup(o: { commits: { sha: string; message: string }[]; responses?: unknown[]; withBuild?: boolean }) {
+async function setup(o: { failPut?: { on: boolean }; commits: { sha: string; message: string }[]; responses?: unknown[]; withBuild?: boolean }) {
   const hubDir = await mkdtemp(join(tmpdir(), 'storehub-'));
   await cp(join(import.meta.dirname, '../fixtures/hub'), hubDir, { recursive: true });
   const github = createFakeGitHubClient({ commits: { 'bisicos/muazzin': o.commits } });
   const model = new FakeModel(o.responses ?? [{ notes: { 'en-US': 'Fixed a crash.' } }]);
-  const fake = createFakePlay(playState(o.withBuild ?? true));
+  const fake = createFakePlay(playState(o.withBuild ?? true), {
+    failOn: (r) => (o.failPut?.on && r.method === 'PUT' && r.path.includes('/tracks/') ? { status: 500 } : undefined),
+  });
   const play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.muazzin.app', fetch: fake.fetch, getAccessToken: async () => 't' });
   const sleeps: number[] = [];
   const deps: LaneDeps = { hubDir, hub, github, model, play, now: () => NOW, sleep: async (ms) => void sleeps.push(ms) };
@@ -54,7 +56,7 @@ describe('handleBuild', () => {
     expect(b.testerNotes).toEqual({ 'en-US': 'Fixed a crash.' });
     const internal = s.fake.committed().tracks.internal!;
     expect(internal.find((x) => x.versionCodes.includes('42'))!.releaseNotes).toEqual({ 'en-US': 'Fixed a crash.' });
-    expect(internal.find((x) => x.versionCodes.includes('41'))!.releaseNotes).toEqual({ 'en-US': 'old' });
+    expect(internal.find((x) => x.versionCodes.includes('41'))).toEqual({ versionCodes: ['41'], status: 'completed', releaseNotes: { 'en-US': 'old' } });
     expect(s.github.calls.find((c) => c.method === 'compareCommits')!.args).toEqual(['bisicos/muazzin', null, 'c2']);
     expect(s.sleeps).toEqual([]);
   });
@@ -108,5 +110,28 @@ describe('handleBuild', () => {
     const b = (await readLedger(t.hubDir, 'muazzin')).builds[0]!;
     expect(b.buildNumber).toBe('42');
     expect(b.tracks).toEqual([]);
+  });
+
+  it('resumes a recorded build that never reached internal, keeping receivedAt', async () => {
+    const flag = { on: true };
+    const t = await setup({ commits, failPut: flag });
+    await expect(handleBuild(t.deps, ev)).rejects.toThrow();
+    let b = (await readLedger(t.hubDir, 'muazzin')).builds[0]!;
+    expect(b.tracks).toEqual([]);
+    flag.on = false;
+    t.deps.now = () => '2027-01-01T00:00:00Z';
+    expect(await handleBuild(t.deps, ev)).toEqual({ status: 'recorded', usedFallback: false });
+    const l = await readLedger(t.hubDir, 'muazzin');
+    expect(l.builds).toHaveLength(1);
+    b = l.builds[0]!;
+    expect(b.receivedAt).toBe(NOW);
+    expect(b.tracks).toEqual([{ track: 'internal', at: '2027-01-01T00:00:00Z' }]);
+    expect(b.testerNotes).toEqual({ 'en-US': 'Fixed a crash.' });
+    expect(t.fake.committed().tracks.internal!.find((x) => x.versionCodes.includes('42'))!.releaseNotes).toEqual({ 'en-US': 'Fixed a crash.' });
+    const calls = t.model.calls.length;
+    const edits = t.fake.editsOpened;
+    expect((await handleBuild(t.deps, ev)).status).toBe('duplicate');
+    expect(t.model.calls.length).toBe(calls);
+    expect(t.fake.editsOpened).toBe(edits);
   });
 });

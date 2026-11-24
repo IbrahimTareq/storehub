@@ -30,11 +30,14 @@ export async function handleBuild(
 ): Promise<{ status: 'recorded' | 'duplicate'; usedFallback: boolean; issueUrl?: string }> {
   const app = await loadApp(deps.hubDir, e.app);
   const rec = recordBuild(await readLedger(deps.hubDir, e.app), e, deps.now());
-  if (!rec.isNew) return { status: 'duplicate', usedFallback: false };
+  // A build already on internal is done. One recorded without it is resumed (an earlier run failed part-way).
+  if (!rec.isNew && findBuild(rec.ledger, e.buildNumber)!.tracks.some((t) => t.track === 'internal')) {
+    return { status: 'duplicate', usedFallback: false };
+  }
 
   // Persist the build first so a later crash does not lose it.
   let ledger = rec.ledger;
-  await writeLedger(deps.hubDir, e.app, ledger);
+  if (rec.isNew) await writeLedger(deps.hubDir, e.app, ledger);
   // Phase 1 is Play only: other platforms are recorded and nothing else.
   if (e.platform !== 'android') return { status: 'recorded', usedFallback: false };
 
@@ -95,8 +98,11 @@ export async function handleBuild(
   );
 
   ledger = markTrack(ledger, e.buildNumber, 'internal', deps.now());
-  const mine = findBuild(ledger, e.buildNumber);
-  ledger = { builds: ledger.builds.map((b) => (b === mine ? { ...b, testerNotes: notes } : b)) };
+  ledger = {
+    builds: ledger.builds.map((b) =>
+      b.platform === 'android' && b.buildNumber === e.buildNumber ? { ...b, testerNotes: notes } : b,
+    ),
+  };
   await writeLedger(deps.hubDir, e.app, ledger);
   return { status: 'recorded', usedFallback, ...(issueUrl ? { issueUrl } : {}) };
 }
