@@ -8,7 +8,8 @@ const initial = (): PlayLiveState => ({
   listings: { 'en-US': { title: 'T', shortDescription: 'S', fullDescription: 'F' } },
   tracks: {
     internal: [{ versionCodes: ['7'], status: 'completed', releaseNotes: { 'en-US': 'Hi', 'ar': 'مرحبا' }, name: '1.0.0' }],
-  } as PlayLiveState['tracks'],
+    alpha: [], beta: [], production: [],
+  },
 });
 const ar = { title: 'ت', shortDescription: 'ق', fullDescription: 'ك' };
 
