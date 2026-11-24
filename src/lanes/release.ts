@@ -4,6 +4,7 @@ import { checkPlayContent, hasErrors } from '../check/check.js';
 import { listReleases, loadApp, readLedger, readRelease, serializeRelease } from '../config/load.js';
 import type { ReleaseFile } from '../config/schema.js';
 import { readBrand } from '../content/brand.js';
+import { serializeNotes } from '../content/notes.js';
 import { readPlayListings } from '../content/listing.js';
 import { diffPlay, renderDiffMarkdown } from '../diff/diff.js';
 import { findBuild, lastOnTrack, latestUnreleased } from '../ledger/ledger.js';
@@ -61,7 +62,7 @@ export async function prepareRelease(
     createdAt: deps.now(),
   };
   const files: Record<string, string> = { [`apps/${app.id}/releases/${version}.yml`]: serializeRelease(releaseFile) };
-  for (const [lang, text] of Object.entries(drafted.notes)) files[`apps/${app.id}/notes/${version}/${lang}.txt`] = `${text}\n`;
+  for (const [rel, content] of Object.entries(serializeNotes(version, drafted.notes))) files[`apps/${app.id}/${rel}`] = content;
 
   const body = [
     ...(hasErrors(issues) ? ['**Checks failed — this PR cannot be merged until the errors below are fixed.**', ''] : []),

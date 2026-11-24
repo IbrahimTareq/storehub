@@ -22,11 +22,16 @@ export async function readNotes(appDir: string, version: string): Promise<Releas
   return out;
 }
 
+/** Relative path (forward slashes, from the app dir) to file content for every language's notes. */
+export function serializeNotes(version: string, notes: ReleaseNotes): Record<string, string> {
+  const v = safeSegment('version', version);
+  return Object.fromEntries(Object.entries(notes).map(([lang, text]) => [`notes/${v}/${safeSegment('lang', lang)}.txt`, `${text}\n`]));
+}
+
 export async function writeNotes(appDir: string, version: string, notes: ReleaseNotes): Promise<void> {
-  const dir = notesDir(appDir, version);
-  await mkdir(dir, { recursive: true });
-  for (const [lang, text] of Object.entries(notes)) {
-    await writeFile(join(dir, `${safeSegment('lang', lang)}.txt`), `${text}\n`, 'utf8');
+  await mkdir(notesDir(appDir, version), { recursive: true });
+  for (const [rel, content] of Object.entries(serializeNotes(version, notes))) {
+    await writeFile(join(appDir, rel), content, 'utf8');
   }
 }
 

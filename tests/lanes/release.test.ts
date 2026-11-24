@@ -24,13 +24,13 @@ const release = (version: string, status: 'pending' | 'published'): ReleaseFile 
   version, buildNumber: '1', commitSha: 'c1', status, rollout: { steps: [10, 50, 100], currentIndex: 0 }, createdAt: NOW,
 });
 
-async function setup(ledger: Ledger, releases: ReleaseFile[] = []) {
+async function setup(ledger: Ledger, releases: ReleaseFile[] = [], responses: unknown[] = [{ notes: { 'en-US': 'A new widget and a crash fix.' } }]) {
   const hubDir = await mkdtemp(join(tmpdir(), 'storehub-'));
   await cp(join(import.meta.dirname, '../fixtures/hub'), hubDir, { recursive: true });
   await writeLedger(hubDir, 'muazzin', ledger);
   for (const r of releases) await writeRelease(hubDir, 'muazzin', r);
   const github = createFakeGitHubClient({ commits: { 'bisicos/muazzin': commits } });
-  const model = new FakeModel([{ notes: { 'en-US': 'A new widget and a crash fix.' } }]);
+  const model = new FakeModel(responses);
   const fake = createFakePlay(live);
   const play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.muazzin.app', fetch: fake.fetch, getAccessToken: async () => 't' });
   const deps: LaneDeps = { hubDir, hub, github, model, play, now: () => NOW };
@@ -66,7 +66,6 @@ describe('prepareRelease', () => {
   it('puts the rollout line and checklist in the body', async () => {
     const r = await prepareRelease(s.deps, { appId: 'muazzin' });
     expect(r.body).toContain('Promotes build 2 (1.1.0) along internal -> production, first rollout step 10%.');
-    expect(r.body).toContain('first rollout step 10%');
     expect(r.body).toContain('- [ ] Notes reviewed in every language');
   });
 
@@ -95,7 +94,22 @@ describe('prepareRelease', () => {
 
   it('refuses when there is no build', async () => {
     const t = await setup({ builds: [] });
-    await expect(prepareRelease(t.deps, { appId: 'muazzin' })).rejects.toThrow(ReleaseError);
+    await expect(prepareRelease(t.deps, { appId: 'muazzin' })).rejects.toThrow('No build is waiting to be released for muazzin.');
+  });
+
+  it('refuses an explicit build that is not in the ledger', async () => {
+    const e = await prepareRelease(s.deps, { appId: 'muazzin', buildNumber: '99' }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ReleaseError);
+    expect((e as Error).message).toBe('Build 99 is not in the ledger.');
+  });
+
+  it('still opens the PR when checks fail, with a banner on top', async () => {
+    const long = { notes: { 'en-US': 'x'.repeat(501) } };
+    const t = await setup({ builds: [build('2', '1.1.0', 'c2', ['internal'])] }, [], [long, long]);
+    const r = await prepareRelease(t.deps, { appId: 'muazzin' });
+    expect(r.issues.some((i) => i.level === 'error')).toBe(true);
+    expect(r.body.startsWith('**Checks failed — this PR cannot be merged until the errors below are fixed.**')).toBe(true);
+    expect(ghCalls(t.github, 'openPullRequest')).toHaveLength(1);
   });
 
   it('refuses when another release is pending', async () => {
