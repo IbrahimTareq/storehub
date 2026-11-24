@@ -13,7 +13,8 @@ export function planFromDiff(diff: PlayDiff, repo: PlayListings): PublishPlan['l
   const out: PublishPlan['listings'] = [];
   for (const lang of langs) {
     const listing = repo[lang];
-    if (listing) out.push({ lang, listing });
+    if (!listing) throw new Error(`Diff lists language ${lang} but the repo has no listing for it`);
+    out.push({ lang, listing });
   }
   return out;
 }
@@ -25,21 +26,25 @@ export async function applyPlan(
 ): Promise<{ committed: boolean; editId: string }> {
   if (plan.listings.length === 0 && plan.trackUpdates.length === 0) return { committed: false, editId: '' };
   const id = await play.openEdit();
+  let deleting = false;
   try {
     for (const { lang, listing } of plan.listings) await play.putListing(id, lang, listing);
     for (const { track, releases } of plan.trackUpdates) await play.putTrack(id, track, releases);
     await play.validateEdit(id);
     if (o.dryRun) {
+      deleting = true;
       await play.deleteEdit(id);
       return { committed: false, editId: id };
     }
     await play.commitEdit(id, { changesNotSentForReview: plan.changesNotSentForReview });
     return { committed: true, editId: id };
   } catch (e) {
-    try {
-      await play.deleteEdit(id);
-    } catch {
-      // keep the original error
+    if (!deleting) {
+      try {
+        await play.deleteEdit(id);
+      } catch {
+        // keep the original error
+      }
     }
     throw e;
   }

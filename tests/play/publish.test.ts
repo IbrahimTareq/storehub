@@ -72,6 +72,32 @@ describe('applyPlan', () => {
     expect(fake.committed()).toEqual(initial);
   });
 
+  it.each([
+    ['validate', (r: { method: string; path: string }) => r.path.endsWith(':validate')],
+    ['commit', (r: { method: string; path: string }) => r.path.endsWith(':commit')],
+    ['putTrack', (r: { method: string; path: string }) => r.method === 'PUT' && r.path.includes('/tracks/')],
+  ])('deletes the edit and rethrows the original error when %s fails', async (_n, match) => {
+    const { fake, play } = setup({ failOn: (r) => (match(r) ? { status: 500 } : undefined) });
+    await expect(applyPlan(play, plan, { dryRun: false })).rejects.toMatchObject({ status: 500 });
+    expect(fake.editsCommitted).toBe(0);
+    expect(fake.editsDeleted).toBe(1);
+    expect(fake.committed()).toEqual(initial);
+  });
+
+  it('commits a track-only plan', async () => {
+    const { fake, play } = setup();
+    const r = await applyPlan(play, { listings: [], trackUpdates: plan.trackUpdates, changesNotSentForReview: false }, { dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(fake.committed().tracks.production?.[0]?.versionCodes).toEqual(['8']);
+  });
+
+  it('calls deleteEdit once and surfaces the error when the dry-run delete fails', async () => {
+    const { fake, play } = setup({ failOn: (r) => (r.method === 'DELETE' ? { status: 503 } : undefined) });
+    await expect(applyPlan(play, plan, { dryRun: true })).rejects.toMatchObject({ status: 503 });
+    expect(fake.calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+    expect(fake.editsCommitted).toBe(0);
+  });
+
   it('does not open an edit for an empty plan', async () => {
     const { fake, play } = setup();
     const r = await applyPlan(play, { listings: [], trackUpdates: [], changesNotSentForReview: false }, { dryRun: false });
@@ -81,6 +107,11 @@ describe('applyPlan', () => {
 });
 
 describe('planFromDiff', () => {
+  it('throws when the diff names a language the repo lacks', () => {
+    const diff = { listingChanges: [], newLanguages: ['de-DE'], liveOnlyLanguages: [] };
+    expect(() => planFromDiff(diff, {})).toThrow('Diff lists language de-DE but the repo has no listing for it');
+  });
+
   it('groups by language with the full repo listing and skips live-only languages', async () => {
     const repo = { 'en-US': { ...L('Old'), title: 'Changed' }, 'de-DE': L('De') };
     const diff = diffPlay(initial, { listings: repo });
