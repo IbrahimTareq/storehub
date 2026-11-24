@@ -67,7 +67,7 @@ export async function draftNotes(o: {
   }
 
   const system = systemPrompt(o.audience, o.brand);
-  const commits = relevant.map((c) => `- ${c.message.split('\n')[0]}`);
+  const commits = relevant.map((c) => `- ${c.message.split('\n')[0]!.replace(/<\/?\s*commits\s*>/gi, '')}`);
   const run = async (errors?: Issue[]) => {
     const { notes: raw } = await o.model.generateJson({
       system,
@@ -75,7 +75,7 @@ export async function draftNotes(o: {
       schema: Response,
     });
     const notes: ReleaseNotes = {};
-    for (const lang of o.languages) if (lang in raw) notes[lang] = raw[lang]!;
+    for (const lang of o.languages) if (Object.hasOwn(raw, lang)) notes[lang] = raw[lang]!;
     return { notes, issues: checkReleaseNotes(notes, o.languages, o.brand) };
   };
 

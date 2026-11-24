@@ -53,7 +53,7 @@ function checkText(field: LimitField, lang: Lang, text: string, brand: Brand): I
 export function checkReleaseNotes(notes: ReleaseNotes, requiredLanguages: Lang[], brand: Brand): Issue[] {
   const issues: Issue[] = [];
   for (const lang of requiredLanguages) {
-    if (!(lang in notes)) {
+    if (!Object.hasOwn(notes, lang)) {
       issues.push({ level: 'error', code: 'missing-language', field: 'releaseNotes', lang, message: `no release notes for required language ${lang}` });
     }
   }
@@ -70,7 +70,7 @@ export function checkPlayContent(input: {
   const { listings, notes, requiredLanguages, brand } = input;
   const issues: Issue[] = [];
   for (const lang of requiredLanguages) {
-    if (!(lang in listings)) {
+    if (!Object.hasOwn(listings, lang)) {
       issues.push({ level: 'error', code: 'missing-language', field: 'listing', lang, message: `no listing for required language ${lang}` });
     }
   }
