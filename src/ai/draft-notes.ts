@@ -67,7 +67,7 @@ export async function draftNotes(o: {
   }
 
   const system = systemPrompt(o.audience, o.brand);
-  const commits = relevant.map((c) => `- ${c.message.split('\n')[0]!.replace(/<\/?\s*commits\s*>/gi, '')}`);
+  const commits = relevant.map((c) => `- ${c.message.split('\n')[0]!.replace(/</g, '‹').replace(/>/g, '›')}`);
   const run = async (errors?: Issue[]) => {
     const { notes: raw } = await o.model.generateJson({
       system,
