@@ -54,7 +54,9 @@ export const AppConfig = z.object({
   repo: repoRef,
   easOwner: z.string().min(1),
   gate: z
-    .literal('pr', { error: 'gate: auto is not supported yet' })
+    .literal('pr', {
+      error: (iss) => (iss.input === 'auto' ? 'gate: auto is not supported yet' : "gate must be 'pr'"),
+    })
     .default('pr'),
   stores: z.object({ play: PlayStore }),
 });

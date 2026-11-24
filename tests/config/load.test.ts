@@ -41,4 +41,16 @@ describe('load', () => {
   it('listReleases is empty when there is no releases dir', async () => {
     expect(await listReleases(fixture, 'muazzin')).toEqual([]);
   });
+  it('listReleases orders by semantic version', async () => {
+    const d = await tmpHub();
+    const mk = (version: string): ReleaseFile => ({ version, buildNumber: '1', commitSha: 'a', status: 'pending', rollout: { steps: [100], currentIndex: 0 }, createdAt: '2026-01-01T00:00:00Z' });
+    await writeRelease(d, 'muazzin', mk('1.10.0'));
+    await writeRelease(d, 'muazzin', mk('1.9.0'));
+    expect((await listReleases(d, 'muazzin')).map((r) => r.version)).toEqual(['1.9.0', '1.10.0']);
+  });
+  it('rejects path traversal in version and appId', async () => {
+    const d = await tmpHub();
+    await expect(readRelease(d, 'muazzin', '../evil')).rejects.toThrow('../evil');
+    await expect(readRelease(d, 'a/b', '1.0.0')).rejects.toThrow('a/b');
+  });
 });

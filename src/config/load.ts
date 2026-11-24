@@ -17,7 +17,26 @@ async function writeYaml(path: string, data: unknown): Promise<void> {
   await writeFile(path, stringify(data), 'utf8');
 }
 
-const appDir = (hubDir: string, appId: string) => join(hubDir, 'apps', appId);
+function safeSegment(kind: string, value: string): string {
+  if (!value || /[/\\]/.test(value) || value.includes('..')) throw new Error(`Invalid ${kind}: ${JSON.stringify(value)}`);
+  return value;
+}
+
+const appDir = (hubDir: string, appId: string) => join(hubDir, 'apps', safeSegment('appId', appId));
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(/[.-]/);
+  const pb = b.split(/[.-]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? '0';
+    const y = pb[i] ?? '0';
+    const nx = Number(x);
+    const ny = Number(y);
+    const c = Number.isNaN(nx) || Number.isNaN(ny) ? x.localeCompare(y) : nx - ny;
+    if (c !== 0) return c;
+  }
+  return 0;
+}
 
 export async function loadHub(dir: string): Promise<{ config: HubConfig; dir: string }> {
   const raw = await readYaml(join(dir, 'storehub.yml'));
@@ -53,7 +72,7 @@ export async function writeLedger(hubDir: string, appId: string, l: Ledger): Pro
 }
 
 const releasePath = (hubDir: string, appId: string, version: string) =>
-  join(appDir(hubDir, appId), 'releases', `${version}.yml`);
+  join(appDir(hubDir, appId), 'releases', `${safeSegment('version', version)}.yml`);
 
 export async function readRelease(hubDir: string, appId: string, version: string): Promise<ReleaseFile | null> {
   const raw = await readYaml(releasePath(hubDir, appId, version));
@@ -76,5 +95,5 @@ export async function listReleases(hubDir: string, appId: string): Promise<Relea
   for (const f of files.filter((n) => n.endsWith('.yml')).sort()) {
     out.push(ReleaseFile.parse(await readYaml(join(appDir(hubDir, appId), 'releases', f))));
   }
-  return out;
+  return out.sort((a, b) => compareVersions(a.version, b.version));
 }

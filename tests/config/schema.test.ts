@@ -37,6 +37,13 @@ describe('AppConfig', () => {
     expect(r.success).toBe(false);
     expect(JSON.stringify(r.error?.issues)).toContain('gate: auto is not supported yet');
   });
+  it('rejects other gate values with a normal message', async () => {
+    const r = AppConfig.safeParse({ ...(await app()), gate: 'bogus' });
+    expect(r.success).toBe(false);
+    const msg = JSON.stringify(r.error?.issues);
+    expect(msg).toContain("gate must be 'pr'");
+    expect(msg).not.toContain('not supported yet');
+  });
   it('rejects a malformed repo', async () => {
     expect(AppConfig.safeParse({ ...(await app()), repo: 'nope' }).success).toBe(false);
   });
