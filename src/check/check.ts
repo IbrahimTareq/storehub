@@ -50,6 +50,17 @@ function checkText(field: LimitField, lang: Lang, text: string, brand: Brand): I
   return issues;
 }
 
+export function checkReleaseNotes(notes: ReleaseNotes, requiredLanguages: Lang[], brand: Brand): Issue[] {
+  const issues: Issue[] = [];
+  for (const lang of requiredLanguages) {
+    if (!(lang in notes)) {
+      issues.push({ level: 'error', code: 'missing-language', field: 'releaseNotes', lang, message: `no release notes for required language ${lang}` });
+    }
+  }
+  for (const [lang, text] of Object.entries(notes)) issues.push(...checkText('releaseNotes', lang, text, brand));
+  return issues;
+}
+
 export function checkPlayContent(input: {
   listings: PlayListings;
   notes?: ReleaseNotes;
@@ -63,19 +74,10 @@ export function checkPlayContent(input: {
       issues.push({ level: 'error', code: 'missing-language', field: 'listing', lang, message: `no listing for required language ${lang}` });
     }
   }
-  if (notes) {
-    for (const lang of requiredLanguages) {
-      if (!(lang in notes)) {
-        issues.push({ level: 'error', code: 'missing-language', field: 'releaseNotes', lang, message: `no release notes for required language ${lang}` });
-      }
-    }
-  }
   for (const [lang, listing] of Object.entries(listings)) {
     for (const field of LISTING_FIELDS) issues.push(...checkText(field, lang, listing[field], brand));
   }
-  if (notes) {
-    for (const [lang, text] of Object.entries(notes)) issues.push(...checkText('releaseNotes', lang, text, brand));
-  }
+  if (notes) issues.push(...checkReleaseNotes(notes, requiredLanguages, brand));
   return issues;
 }
 
