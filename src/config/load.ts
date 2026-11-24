@@ -17,6 +17,11 @@ async function writeYaml(path: string, data: unknown): Promise<void> {
   await writeFile(path, stringify(data), 'utf8');
 }
 
+/** The exact YAML text of a release file; shared by writeRelease and the release lane's PR files. */
+export function serializeRelease(r: ReleaseFile): string {
+  return stringify(ReleaseFile.parse(r));
+}
+
 export function safeSegment(kind: string, value: string): string {
   if (!value || /[/\\]/.test(value) || value.includes('..')) throw new Error(`Invalid ${kind}: ${JSON.stringify(value)}`);
   return value;
@@ -80,7 +85,9 @@ export async function readRelease(hubDir: string, appId: string, version: string
 }
 
 export async function writeRelease(hubDir: string, appId: string, r: ReleaseFile): Promise<void> {
-  await writeYaml(releasePath(hubDir, appId, r.version), ReleaseFile.parse(r));
+  const path = releasePath(hubDir, appId, r.version);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, serializeRelease(r), 'utf8');
 }
 
 export async function listReleases(hubDir: string, appId: string): Promise<ReleaseFile[]> {

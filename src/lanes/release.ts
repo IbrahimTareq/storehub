@@ -1,0 +1,89 @@
+import { join } from 'node:path';
+import { draftNotes } from '../ai/draft-notes.js';
+import { checkPlayContent, hasErrors } from '../check/check.js';
+import { listReleases, loadApp, readLedger, readRelease, serializeRelease } from '../config/load.js';
+import type { ReleaseFile } from '../config/schema.js';
+import { readBrand } from '../content/brand.js';
+import { readPlayListings } from '../content/listing.js';
+import { diffPlay, renderDiffMarkdown } from '../diff/diff.js';
+import { findBuild, lastOnTrack, latestUnreleased } from '../ledger/ledger.js';
+import { readLiveState } from '../play/state.js';
+import type { Issue } from '../types.js';
+import type { LaneDeps } from './deps.js';
+
+export class ReleaseError extends Error {}
+
+export async function prepareRelease(
+  deps: LaneDeps,
+  o: { appId: string; buildNumber?: string; dryRun?: boolean },
+): Promise<{ prUrl?: string; version: string; buildNumber: string; issues: Issue[]; body: string }> {
+  const app = await loadApp(deps.hubDir, o.appId);
+  const ledger = await readLedger(deps.hubDir, o.appId);
+  const build = o.buildNumber !== undefined ? findBuild(ledger, o.buildNumber) : latestUnreleased(ledger);
+  if (!build) {
+    throw new ReleaseError(
+      o.buildNumber !== undefined
+        ? `Build ${o.buildNumber} is not in the ledger.`
+        : `No build is waiting to be released for ${app.id}.`,
+    );
+  }
+  if (!build.tracks.some((t) => t.track === 'internal')) {
+    throw new ReleaseError(`Build ${build.buildNumber} never reached the internal track; production only takes tested builds.`);
+  }
+  const { version } = build;
+  if ((await readRelease(deps.hubDir, o.appId, version))?.status === 'published') {
+    throw new ReleaseError(`Version ${version} is already published. Merge the version-bump PR on ${app.repo} and ship a new build first.`);
+  }
+  const pending = (await listReleases(deps.hubDir, o.appId)).find((r) => r.status === 'pending');
+  if (pending) throw new ReleaseError(`A release for ${app.id} is already pending (${pending.version}). Merge or close its PR first.`);
+
+  const appDir = join(deps.hubDir, 'apps', app.id);
+  const play = app.stores.play;
+  const base = lastOnTrack(ledger, 'production')?.commitSha ?? null;
+  const commits = await deps.github.compareCommits(app.repo, base, build.commitSha);
+  const brand = await readBrand(deps.hubDir, appDir);
+  const drafted = await draftNotes({ model: deps.model, commits, languages: play.languages, audience: 'public', brand });
+
+  const listings = await readPlayListings(appDir);
+  const live = await readLiveState(deps.play, ['production']);
+  const diff = diffPlay(live, { listings });
+  const issues = [
+    ...checkPlayContent({ listings, notes: drafted.notes, requiredLanguages: play.languages, brand }),
+    ...drafted.issues,
+  ];
+
+  const releaseFile: ReleaseFile = {
+    version,
+    buildNumber: build.buildNumber,
+    commitSha: build.commitSha,
+    status: 'pending',
+    rollout: { steps: play.rollout.steps, currentIndex: 0 },
+    createdAt: deps.now(),
+  };
+  const files: Record<string, string> = { [`apps/${app.id}/releases/${version}.yml`]: serializeRelease(releaseFile) };
+  for (const [lang, text] of Object.entries(drafted.notes)) files[`apps/${app.id}/notes/${version}/${lang}.txt`] = `${text}\n`;
+
+  const body = [
+    ...(hasErrors(issues) ? ['**Checks failed — this PR cannot be merged until the errors below are fixed.**', ''] : []),
+    renderDiffMarkdown(app.id, diff, { notes: { version, notes: drafted.notes }, issues }).trimEnd(),
+    '',
+    `Promotes build ${build.buildNumber} (${version}) along ${play.promotionPath.join(' -> ')}, first rollout step ${play.rollout.steps[0]}%.`,
+    '',
+    '- [ ] Notes reviewed in every language',
+    '',
+  ].join('\n');
+
+  const result = { version, buildNumber: build.buildNumber, issues, body };
+  if (o.dryRun) return result;
+
+  const branch = `release/${app.id}-${version}`;
+  await deps.github.createBranchWithFiles({
+    repo: deps.hub.hubRepo,
+    base: 'main',
+    branch,
+    message: `Release ${app.name} ${version}`,
+    files,
+  });
+  const pr = await deps.github.openPullRequest({ repo: deps.hub.hubRepo, base: 'main', head: branch, title: `Release ${app.name} ${version}`, body });
+  return { ...result, prUrl: pr.url };
+}
