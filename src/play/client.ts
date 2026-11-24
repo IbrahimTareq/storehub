@@ -65,11 +65,27 @@ export function createPlayClient(o: {
   async function token(): Promise<string> {
     if (o.getAccessToken) return o.getAccessToken();
     if (!jwt) {
-      const key = JSON.parse(o.serviceAccountJson) as { client_email: string; private_key: string };
+      let key: { client_email?: unknown; private_key?: unknown };
+      try {
+        key = JSON.parse(o.serviceAccountJson) as typeof key;
+      } catch {
+        throw new Error('Invalid service account JSON');
+      }
+      if (
+        !key || typeof key.client_email !== 'string' || !key.client_email ||
+        typeof key.private_key !== 'string' || !key.private_key
+      ) {
+        throw new Error('Invalid service account JSON');
+      }
       jwt = new JWT({ email: key.client_email, key: key.private_key, scopes: [SCOPE] });
     }
-    const t = (await jwt.getAccessToken()).token;
-    if (!t) throw new Error('Could not obtain a Play API access token');
+    let t: string | null | undefined;
+    try {
+      t = (await jwt.getAccessToken()).token;
+    } catch {
+      throw new Error('Play API authentication failed');
+    }
+    if (!t) throw new Error('Play API authentication failed');
     return t;
   }
 
@@ -129,8 +145,13 @@ export function createPlayClient(o: {
       });
     },
     async getTrack(id, track) {
-      const r = await call<{ releases?: ApiRelease[] }>('GET', `${e(id)}/tracks/${encodeURIComponent(track)}`);
-      return (r.releases ?? []).map(releaseFromApi);
+      try {
+        const r = await call<{ releases?: ApiRelease[] }>('GET', `${e(id)}/tracks/${encodeURIComponent(track)}`);
+        return (r.releases ?? []).map(releaseFromApi);
+      } catch (err) {
+        if (err instanceof PlayApiError && err.status === 404) return [];
+        throw err;
+      }
     },
     async putTrack(id, track, releases) {
       await call('PUT', `${e(id)}/tracks/${encodeURIComponent(track)}`, { track, releases: releases.map(releaseToApi) });

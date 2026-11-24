@@ -1,6 +1,6 @@
 import type { PlayLiveState, TrackRelease } from '../../src/types.js';
 
-export interface FakeReq { method: string; path: string; callIndex: number }
+export interface FakeReq { method: string; path: string; callIndex: number; query: Record<string, string> }
 export interface FakePlayOpts {
   failOn?: (req: FakeReq) => { status: number; body?: unknown } | undefined;
 }
@@ -58,7 +58,7 @@ export function createFakePlay(initial: PlayLiveState, opts: FakePlayOpts = {}):
     const base = BASE_RE.exec(url.origin + url.pathname);
     if (!base) return notFound(url.pathname);
     const path = decodeURIComponent((url.origin + url.pathname).slice(base[0].length));
-    const req: FakeReq = { method, path, callIndex: calls.length };
+    const req: FakeReq = { method, path, callIndex: calls.length, query: Object.fromEntries(url.searchParams) };
     calls.push(req);
 
     const injected = opts.failOn?.(req);

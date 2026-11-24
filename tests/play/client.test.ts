@@ -17,7 +17,7 @@ function setup(opts?: Parameters<typeof createFakePlay>[1]) {
   const fake = createFakePlay(initial(), opts);
   const client = createPlayClient({
     serviceAccountJson: '{}', packageName: 'com.x.app', fetch: fake.fetch,
-    getAccessToken: async () => 'tok',
+    getAccessToken: async () => 'SECRET-TOKEN-123',
   });
   return { fake, client };
 }
@@ -45,6 +45,10 @@ describe('play client', () => {
     expect(fake.validateCalls).toBe(1);
     expect(fake.editsCommitted).toBe(1);
     expect(fake.calls.at(-1)?.path).toBe('/edits/edit-1:commit');
+    expect(fake.calls.at(-1)?.query).toEqual({ changesNotSentForReview: 'true' });
+    const id2 = await client.openEdit();
+    await client.commitEdit(id2, { changesNotSentForReview: false });
+    expect(fake.calls.at(-1)?.query).toEqual({ changesNotSentForReview: 'false' });
   });
 
   it('maps release notes to and from { lang: text }', async () => {
@@ -86,12 +90,32 @@ describe('play client', () => {
     expect(e.message).toContain('403');
     expect(e.message).toContain('The caller does not have permission');
     expect(e.message).not.toContain('private_key');
-    expect(e.message).not.toContain('tok');
+    expect(e.message).not.toContain('SECRET-TOKEN-123');
+    expect(e.message).not.toContain('Bearer');
   });
 
   it('failOn can fail the Nth call', async () => {
-    const { client } = setup({ failOn: (r) => (r.method === 'PUT' ? { status: 500 } : undefined) });
+    const { client } = setup({ failOn: (r) => (r.method === 'PUT' && r.callIndex === 2 ? { status: 500 } : undefined) });
+    const id = await client.openEdit(); // call 0
+    await client.putListing(id, 'ar', ar); // call 1 passes
+    await expect(client.putListing(id, 'fr', ar)).rejects.toMatchObject({ status: 500 }); // call 2
+  });
+
+  it('getTrack returns [] when the track GET is a 404', async () => {
+    const { client } = setup({ failOn: (r) => (r.method === 'GET' && r.path.includes('/tracks/') ? { status: 404 } : undefined) });
     const id = await client.openEdit();
-    await expect(client.putListing(id, 'ar', ar)).rejects.toMatchObject({ status: 500 });
+    expect(await client.getTrack(id, 'alpha')).toEqual([]);
+  });
+
+  it('malformed service account JSON never leaks its content', async () => {
+    const client = createPlayClient({ serviceAccountJson: '{"private_key":"SECRET', packageName: 'p' });
+    const err = (await client.openEdit().catch((e: unknown) => e)) as Error;
+    expect(err.message).toBe('Invalid service account JSON');
+    expect(err.message).not.toContain('SECRET');
+  });
+
+  it('service account JSON without client_email is rejected', async () => {
+    const client = createPlayClient({ serviceAccountJson: '{"private_key":"SECRET"}', packageName: 'p' });
+    await expect(client.openEdit()).rejects.toThrow('Invalid service account JSON');
   });
 });
