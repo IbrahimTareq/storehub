@@ -1,0 +1,3 @@
+Muazzin shows daily prayer times for your location and plays the athan at each prayer.
+
+You can cast the athan to a speaker at home, choose a reciter, and set a reminder before each prayer.

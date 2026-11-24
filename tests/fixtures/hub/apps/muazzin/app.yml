@@ -1,0 +1,10 @@
+id: muazzin
+name: Muazzin
+repo: bisicos/muazzin
+easOwner: bisicos
+stores:
+  play:
+    packageName: com.muazzin.app
+    defaultLanguage: en-US
+    languages:
+      - en-US

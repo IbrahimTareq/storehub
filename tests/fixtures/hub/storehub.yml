@@ -1,0 +1,6 @@
+hubRepo: bisicos/store-hub
+ai:
+  provider: anthropic
+  models:
+    draft: claude-sonnet-5-5
+    classify: claude-haiku-5-5
