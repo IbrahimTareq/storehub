@@ -1,0 +1,139 @@
+import { JWT } from 'google-auth-library';
+import type {
+  Lang, PlayDetails, PlayListing, PlayListings, TrackName, TrackRelease,
+} from '../types.js';
+
+const API = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications';
+const SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
+
+export class PlayApiError extends Error {
+  constructor(public status: number, public endpoint: string, message: string) {
+    super(message);
+    this.name = 'PlayApiError';
+  }
+}
+
+export interface PlayClient {
+  openEdit(): Promise<string>;
+  deleteEdit(id: string): Promise<void>;
+  validateEdit(id: string): Promise<void>;
+  commitEdit(id: string, o: { changesNotSentForReview: boolean }): Promise<void>;
+  getDetails(id: string): Promise<PlayDetails>;
+  patchDetails(id: string, d: Partial<PlayDetails>): Promise<void>;
+  listListings(id: string): Promise<PlayListings>;
+  putListing(id: string, lang: Lang, l: PlayListing): Promise<void>;
+  getTrack(id: string, track: TrackName): Promise<TrackRelease[]>;
+  putTrack(id: string, track: TrackName, releases: TrackRelease[]): Promise<void>;
+}
+
+interface ApiRelease {
+  versionCodes?: string[]; status: string; userFraction?: number; name?: string;
+  releaseNotes?: { language: string; text: string }[];
+}
+
+function releaseFromApi(r: ApiRelease): TrackRelease {
+  return {
+    versionCodes: r.versionCodes ?? [],
+    status: r.status as TrackRelease['status'],
+    ...(r.userFraction !== undefined ? { userFraction: r.userFraction } : {}),
+    ...(r.name !== undefined ? { name: r.name } : {}),
+    releaseNotes: Object.fromEntries((r.releaseNotes ?? []).map((n) => [n.language, n.text])),
+  };
+}
+
+function releaseToApi(r: TrackRelease): ApiRelease {
+  const notes = Object.entries(r.releaseNotes).map(([language, text]) => ({ language, text }));
+  return {
+    versionCodes: r.versionCodes,
+    status: r.status,
+    ...(r.userFraction !== undefined ? { userFraction: r.userFraction } : {}),
+    ...(r.name !== undefined ? { name: r.name } : {}),
+    ...(notes.length > 0 ? { releaseNotes: notes } : {}),
+  };
+}
+
+export function createPlayClient(o: {
+  serviceAccountJson: string;
+  packageName: string;
+  fetch?: typeof fetch;
+  getAccessToken?: () => Promise<string>;
+}): PlayClient {
+  const doFetch = o.fetch ?? fetch;
+  const base = `${API}/${encodeURIComponent(o.packageName)}`;
+  let jwt: JWT | undefined;
+
+  async function token(): Promise<string> {
+    if (o.getAccessToken) return o.getAccessToken();
+    if (!jwt) {
+      const key = JSON.parse(o.serviceAccountJson) as { client_email: string; private_key: string };
+      jwt = new JWT({ email: key.client_email, key: key.private_key, scopes: [SCOPE] });
+    }
+    const t = (await jwt.getAccessToken()).token;
+    if (!t) throw new Error('Could not obtain a Play API access token');
+    return t;
+  }
+
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const url = `${base}${path}`;
+    const endpoint = new URL(url).pathname;
+    const res = await doFetch(url, {
+      method,
+      headers: {
+        authorization: `Bearer ${await token()}`,
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const m = (JSON.parse(text) as { error?: { message?: unknown } }).error?.message;
+        if (typeof m === 'string') detail = ` ${m}`;
+      } catch { /* non-JSON error body */ }
+      throw new PlayApiError(res.status, endpoint, `Play API ${method} ${endpoint} failed: ${res.status}${detail}`);
+    }
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  const e = (id: string) => `/edits/${encodeURIComponent(id)}`;
+
+  return {
+    async openEdit() {
+      return (await call<{ id: string }>('POST', '/edits', {})).id;
+    },
+    async deleteEdit(id) { await call('DELETE', e(id)); },
+    async validateEdit(id) { await call('POST', `${e(id)}:validate`); },
+    async commitEdit(id, { changesNotSentForReview }) {
+      await call('POST', `${e(id)}:commit?changesNotSentForReview=${changesNotSentForReview}`);
+    },
+    async getDetails(id) {
+      const d = await call<PlayDetails>('GET', `${e(id)}/details`);
+      return {
+        defaultLanguage: d.defaultLanguage,
+        ...(d.contactEmail !== undefined ? { contactEmail: d.contactEmail } : {}),
+        ...(d.contactWebsite !== undefined ? { contactWebsite: d.contactWebsite } : {}),
+        ...(d.contactPhone !== undefined ? { contactPhone: d.contactPhone } : {}),
+      };
+    },
+    async patchDetails(id, d) { await call('PATCH', `${e(id)}/details`, d); },
+    async listListings(id) {
+      const r = await call<{ listings?: (PlayListing & { language: string })[] }>('GET', `${e(id)}/listings`);
+      return Object.fromEntries((r.listings ?? []).map((l) => [l.language, {
+        title: l.title, shortDescription: l.shortDescription, fullDescription: l.fullDescription,
+      }]));
+    },
+    async putListing(id, lang, l) {
+      await call('PUT', `${e(id)}/listings/${encodeURIComponent(lang)}`, {
+        language: lang, title: l.title, shortDescription: l.shortDescription, fullDescription: l.fullDescription,
+      });
+    },
+    async getTrack(id, track) {
+      const r = await call<{ releases?: ApiRelease[] }>('GET', `${e(id)}/tracks/${encodeURIComponent(track)}`);
+      return (r.releases ?? []).map(releaseFromApi);
+    },
+    async putTrack(id, track, releases) {
+      await call('PUT', `${e(id)}/tracks/${encodeURIComponent(track)}`, { track, releases: releases.map(releaseToApi) });
+    },
+  };
+}
