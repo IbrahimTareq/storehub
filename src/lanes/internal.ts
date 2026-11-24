@@ -30,9 +30,13 @@ export async function handleBuild(
 ): Promise<{ status: 'recorded' | 'duplicate'; usedFallback: boolean; issueUrl?: string }> {
   const app = await loadApp(deps.hubDir, e.app);
   const rec = recordBuild(await readLedger(deps.hubDir, e.app), e, deps.now());
-  // A build already on internal is done. One recorded without it is resumed (an earlier run failed part-way).
-  if (!rec.isNew && findBuild(rec.ledger, e.buildNumber)!.tracks.some((t) => t.track === 'internal')) {
-    return { status: 'duplicate', usedFallback: false };
+  // A build already on internal is done. An android build recorded without it is resumed (an earlier run failed
+  // part-way). Phase 1 has no iOS lane, so a repeated non-android build is simply a duplicate.
+  if (!rec.isNew) {
+    const existing = rec.ledger.builds.find((b) => b.platform === e.platform && b.buildNumber === e.buildNumber);
+    if (e.platform !== 'android' || !existing || existing.tracks.some((t) => t.track === 'internal')) {
+      return { status: 'duplicate', usedFallback: false };
+    }
   }
 
   // Persist the build first so a later crash does not lose it.

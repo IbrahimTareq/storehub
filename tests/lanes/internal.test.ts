@@ -134,4 +134,23 @@ describe('handleBuild', () => {
     expect(t.model.calls.length).toBe(calls);
     expect(t.fake.editsOpened).toBe(edits);
   });
+
+  it('a repeated iOS build is a duplicate with no calls and no throw', async () => {
+    const ios = { ...ev, platform: 'ios' as const };
+    expect(await handleBuild(s.deps, ios)).toEqual({ status: 'recorded', usedFallback: false });
+    expect(await handleBuild(s.deps, ios)).toEqual({ status: 'duplicate', usedFallback: false });
+    expect(s.model.calls).toHaveLength(0);
+    expect(s.fake.editsOpened).toBe(0);
+    expect(s.github.calls).toHaveLength(0);
+  });
+
+  it('android and iOS builds sharing a buildNumber do not affect each other', async () => {
+    await handleBuild(s.deps, { ...ev, platform: 'ios' });
+    expect((await handleBuild(s.deps, ev)).status).toBe('recorded');
+    expect(s.fake.editsCommitted).toBe(1);
+    expect((await handleBuild(s.deps, ev)).status).toBe('duplicate');
+    const builds = (await readLedger(s.hubDir, 'muazzin')).builds;
+    expect(builds.find((b) => b.platform === 'ios')!.tracks).toEqual([]);
+    expect(builds.find((b) => b.platform === 'android')!.tracks).toHaveLength(1);
+  });
 });
