@@ -5,7 +5,7 @@ import type { PlayLiveState, PlayListings } from '../../src/types.js';
 const listings: PlayListings = {
   'en-US': { title: 'T', shortDescription: 'S', fullDescription: 'F' },
 };
-const live: PlayLiveState = { details: { defaultLanguage: 'en-US' }, listings, tracks: {} as PlayLiveState['tracks'] };
+const live: PlayLiveState = { details: { defaultLanguage: 'en-US' }, listings, tracks: {} };
 
 describe('diffPlay', () => {
   it('is empty for an identical repo', () => {
@@ -73,5 +73,30 @@ describe('renderDiffMarkdown', () => {
     expect(md).toContain('Warnings');
     expect(md).toContain('careful');
     expect(md).not.toContain('Errors');
+  });
+
+  it('says so when there are no changes', () => {
+    expect(renderDiffMarkdown('app', diffPlay(live, { listings }))).toContain('No listing changes.');
+  });
+
+  it('marks new languages and lists live-only languages', () => {
+    const repo = { de: { title: 'x', shortDescription: 'y', fullDescription: 'z' } };
+    const md = renderDiffMarkdown('app', diffPlay(live, { listings: repo }));
+    expect(md).toContain('### de (new language)');
+    expect(md).toContain('Live on Play but not in the repo: en-US');
+  });
+
+  it('renders an Errors section', () => {
+    const md = renderDiffMarkdown('app', d, { issues: [{ level: 'error', code: 'e', field: 'title', message: 'bad' }] });
+    expect(md).toContain('### Errors');
+    expect(md).not.toContain('Warnings');
+  });
+
+  it('uses details only above 300 characters', () => {
+    const at = (n: number) => renderDiffMarkdown('app', diffPlay(live, {
+      listings: { 'en-US': { ...listings['en-US']!, fullDescription: 'y'.repeat(n) } },
+    }));
+    expect(at(300)).not.toContain('<details>');
+    expect(at(301)).toContain('<details>');
   });
 });

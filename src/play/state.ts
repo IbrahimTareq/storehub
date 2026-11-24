@@ -1,17 +1,25 @@
 import { writePlayListings } from '../content/listing.js';
-import type { PlayLiveState, TrackName, TrackRelease } from '../types.js';
+import type { PlayLiveState, TrackName } from '../types.js';
 import type { PlayClient } from './client.js';
 
 export async function readLiveState(play: PlayClient, tracks: TrackName[]): Promise<PlayLiveState> {
   const id = await play.openEdit();
+  let failed = false;
   try {
     const details = await play.getDetails(id);
     const listings = await play.listListings(id);
-    const trackMap: Partial<Record<TrackName, TrackRelease[]>> = {};
+    const trackMap: PlayLiveState['tracks'] = {};
     for (const t of tracks) trackMap[t] = await play.getTrack(id, t);
-    return { details, listings, tracks: trackMap as PlayLiveState['tracks'] };
+    return { details, listings, tracks: trackMap };
+  } catch (e) {
+    failed = true;
+    throw e;
   } finally {
-    await play.deleteEdit(id);
+    try {
+      await play.deleteEdit(id);
+    } catch (e) {
+      if (!failed) throw e;
+    }
   }
 }
 

@@ -7,13 +7,13 @@ import { pullPlay, readLiveState } from '../../src/play/state.js';
 import type { PlayLiveState } from '../../src/types.js';
 import { createFakePlay, type FakePlayOpts } from '../helpers/fake-play.js';
 
-const initial = {
+const initial: PlayLiveState = {
   details: { defaultLanguage: 'en-US', contactEmail: 'a@b.c' },
   listings: { 'en-US': { title: 'T', shortDescription: 'S', fullDescription: 'F' } },
   tracks: {
     production: [{ versionCodes: ['7'], status: 'completed', releaseNotes: { 'en-US': 'hi' } }],
   },
-} as unknown as PlayLiveState;
+};
 
 function setup(opts?: FakePlayOpts) {
   const fake = createFakePlay(initial, opts);
@@ -42,6 +42,19 @@ describe('readLiveState', () => {
     await expect(readLiveState(play, ['production'])).rejects.toMatchObject({ status: 500 });
     expect(fake.editsDeleted).toBe(1);
     expect(fake.editsCommitted).toBe(0);
+  });
+});
+
+describe('readLiveState delete failure', () => {
+  it('keeps the original error when deleteEdit also fails', async () => {
+    const { play } = setup({
+      failOn: (r) => {
+        if (r.method === 'GET' && r.path.includes('/tracks/')) return { status: 500 };
+        if (r.method === 'DELETE') return { status: 503 };
+        return undefined;
+      },
+    });
+    await expect(readLiveState(play, ['production'])).rejects.toMatchObject({ status: 500 });
   });
 });
 
