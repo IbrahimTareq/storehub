@@ -1,0 +1,44 @@
+{
+  "name": "storehub-cli",
+  "version": "0.0.1",
+  "description": "Automate Google Play store releases for Expo apps",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "storehub": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "templates"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.107",
+    "@napi-rs/keyring": "^2.1.2",
+    "@octokit/rest": "^22.0.1",
+    "ai": "^7.0.181",
+    "commander": "^15.1.0",
+    "google-auth-library": "^11.3.4",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
