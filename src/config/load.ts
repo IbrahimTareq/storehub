@@ -17,14 +17,14 @@ async function writeYaml(path: string, data: unknown): Promise<void> {
   await writeFile(path, stringify(data), 'utf8');
 }
 
-function safeSegment(kind: string, value: string): string {
+export function safeSegment(kind: string, value: string): string {
   if (!value || /[/\\]/.test(value) || value.includes('..')) throw new Error(`Invalid ${kind}: ${JSON.stringify(value)}`);
   return value;
 }
 
 const appDir = (hubDir: string, appId: string) => join(hubDir, 'apps', safeSegment('appId', appId));
 
-function compareVersions(a: string, b: string): number {
+export function compareVersions(a: string, b: string): number {
   const pa = a.split(/[.-]/);
   const pb = b.split(/[.-]/);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
