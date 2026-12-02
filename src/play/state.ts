@@ -1,6 +1,16 @@
 import { writePlayListings } from '../content/listing.js';
-import type { PlayLiveState, TrackName } from '../types.js';
+import type { PlayLiveState, TrackName, TrackRelease } from '../types.js';
 import type { PlayClient } from './client.js';
+
+/**
+ * Whether a live release's name says it carries `version`: the name is the version, contains `(version)`
+ * (Play's default "<code> (<version>)"), or starts with `version ` (e.g. "1.2.0 (42)").
+ */
+export function namesVersion(r: TrackRelease, version: string): boolean {
+  const n = r.name;
+  if (n === undefined) return false;
+  return n === version || n.includes(`(${version})`) || n.startsWith(`${version} `);
+}
 
 export async function readLiveState(play: PlayClient, tracks: TrackName[]): Promise<PlayLiveState> {
   const id = await play.openEdit();

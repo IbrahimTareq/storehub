@@ -21,8 +21,11 @@ export async function internal(ctx: Ctx, payload: string): Promise<number> {
   emit(ctx, { app: e.app, buildNumber: e.buildNumber, ...r }, [
     r.status === 'duplicate'
       ? `Build ${e.buildNumber} of ${e.app} was already recorded.`
-      : `Recorded build ${e.buildNumber} of ${e.app} ${e.version}${r.usedFallback ? ' with the neutral tester notes' : ''}.`,
+      : r.notOnInternal
+        ? `Recorded build ${e.buildNumber} of ${e.app} ${e.version}, but it was not found on the internal track; no tester notes were attached.`
+        : `Recorded build ${e.buildNumber} of ${e.app} ${e.version}${r.usedFallback ? ' with the neutral tester notes' : ''}.`,
     ...(r.issueUrl ? [`Opened ${r.issueUrl}`] : []),
   ]);
-  return 0;
+  // The ledger is already committed; exit 1 so the workflow run shows red.
+  return r.notOnInternal ? 1 : 0;
 }

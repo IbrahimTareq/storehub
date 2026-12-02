@@ -7,7 +7,7 @@ import type { HubConfig, Ledger, ReleaseFile } from '../../src/config/schema.js'
 import { readPlayListings } from '../../src/content/listing.js';
 import { writeNotes } from '../../src/content/notes.js';
 import type { LaneDeps } from '../../src/lanes/deps.js';
-import { publishApp, publishHub } from '../../src/lanes/publish.js';
+import { publishApp, PublishError } from '../../src/lanes/publish.js';
 import { createPlayClient } from '../../src/play/client.js';
 import type { PlayListings, ReleaseNotes, TrackRelease } from '../../src/types.js';
 import { createFakeGitHubClient } from '../helpers/fake-github.js';
@@ -336,6 +336,31 @@ describe('publishApp', () => {
     expect(r.bumpPrUrl).toBe('https://github.com/bisicos/muazzin/pull/1');
   });
 
+  it.each(['1.0.0', '9 (1.0.0)', '1.0.0 (9)'])('refuses a version already live under another build (name %j), before any write edit', async (name) => {
+    const s = await setup({
+      ...PENDING,
+      production: [...LIVE_PROD, { versionCodes: ['9'], status: 'completed', name, releaseNotes: {} }],
+    });
+    const e = await publishApp(s.deps, { appId: 'muazzin', dryRun: false }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(PublishError);
+    expect((e as Error).message).toBe(
+      'Version 1.0.0 is already live on production for muazzin. Merge the version-bump PR on bisicos/muazzin and ship a new build first.',
+    );
+    expect(s.fake.editsOpened).toBe(1); // the read-only live-state edit
+    expect(s.fake.editsCommitted).toBe(0);
+    expect((await readRelease(s.hubDir, 'muazzin', '1.0.0'))?.status).toBe('pending');
+  });
+
+  it('still records the pending build when it is the live release carrying the version name', async () => {
+    const s = await setup({
+      ...PENDING,
+      production: [{ versionCodes: ['2'], status: 'inProgress', userFraction: 0.1, name: '2 (1.0.0)', releaseNotes: { 'en-US': 'A new widget and a crash fix.' } }],
+    });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.summary.split('\n')[0]).toBe('Recorded muazzin: no store changes needed.');
+    expect((await readRelease(s.hubDir, 'muazzin', '1.0.0'))?.status).toBe('published');
+  });
+
   it('reports committed with a recording line when the ledger write fails after the commit', async () => {
     const s = await setup(PENDING);
     await chmod(join(s.hubDir, 'apps/muazzin/state/ledger.yml'), 0o400);
@@ -392,30 +417,5 @@ describe('publishApp', () => {
     expect(fail.editsCommitted).toBe(0);
     expect(await snapshot(s.hubDir)).toEqual(before);
     expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
-  });
-});
-
-describe('publishHub', () => {
-  it('reports ok false but committed true when recording fails after the commit', async () => {
-    const s = await setup(PENDING);
-    await chmod(join(s.hubDir, 'apps/muazzin/state/ledger.yml'), 0o400);
-    const r = await publishHub(s.deps, { dryRun: false });
-    expect(r.results).toHaveLength(1);
-    expect(r.results[0]).toMatchObject({ appId: 'muazzin', ok: false, committed: true });
-    expect(r.results[0]!.error).toMatch(/^Recording failed after publish: /);
-    expect(r.results[0]!.summary).toContain('Published muazzin: committed edit');
-  });
-
-  it('reports per app and continues past a failure', async () => {
-    const s = await setup(PENDING);
-    await cp(join(s.hubDir, 'apps/muazzin'), join(s.hubDir, 'apps/broken'), { recursive: true });
-    await writeFile(join(s.hubDir, 'apps/broken/app.yml'), 'id: broken\n');
-    const r = await publishHub(s.deps, { dryRun: false });
-    expect(r.results.map((x) => [x.appId, x.ok, x.committed])).toEqual([
-      ['broken', false, false],
-      ['muazzin', true, true],
-    ]);
-    expect(r.results[0]!.error).toBeTruthy();
-    expect(r.results[1]!.summary).toContain('Published muazzin');
   });
 });

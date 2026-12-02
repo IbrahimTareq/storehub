@@ -7,7 +7,7 @@ import type { HubConfig, Ledger, ReleaseFile } from '../../src/config/schema.js'
 import type { LaneDeps } from '../../src/lanes/deps.js';
 import { prepareRelease, ReleaseError } from '../../src/lanes/release.js';
 import { createPlayClient } from '../../src/play/client.js';
-import type { PlayLiveState } from '../../src/types.js';
+import type { PlayLiveState, TrackRelease } from '../../src/types.js';
 import { createFakeGitHubClient } from '../helpers/fake-github.js';
 import { FakeModel } from '../helpers/fake-model.js';
 import { createFakePlay } from '../helpers/fake-play.js';
@@ -24,14 +24,19 @@ const release = (version: string, status: 'pending' | 'published'): ReleaseFile 
   version, buildNumber: '1', commitSha: 'c1', status, rollout: { steps: [10, 50, 100], currentIndex: 0 }, createdAt: NOW,
 });
 
-async function setup(ledger: Ledger, releases: ReleaseFile[] = [], responses: unknown[] = [{ notes: { 'en-US': 'A new widget and a crash fix.' } }]) {
+async function setup(
+  ledger: Ledger,
+  releases: ReleaseFile[] = [],
+  responses: unknown[] = [{ notes: { 'en-US': 'A new widget and a crash fix.' } }],
+  production: TrackRelease[] = [],
+) {
   const hubDir = await mkdtemp(join(tmpdir(), 'storehub-'));
   await cp(join(import.meta.dirname, '../fixtures/hub'), hubDir, { recursive: true });
   await writeLedger(hubDir, 'muazzin', ledger);
   for (const r of releases) await writeRelease(hubDir, 'muazzin', r);
   const github = createFakeGitHubClient({ commits: { 'bisicos/muazzin': commits } });
   const model = new FakeModel(responses);
-  const fake = createFakePlay(live);
+  const fake = createFakePlay({ ...live, tracks: { production } });
   const play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.muazzin.app', fetch: fake.fetch, getAccessToken: async () => 't' });
   const deps: LaneDeps = { hubDir, hub, github, model, play, now: () => NOW };
   return { deps, github, model };
@@ -117,5 +122,38 @@ describe('prepareRelease', () => {
     await expect(prepareRelease(t.deps, { appId: 'muazzin' })).rejects.toThrow(
       'A release for muazzin is already pending (1.0.5). Merge or close its PR first.',
     );
+  });
+
+  it.each(['1.1.0', '7 (1.1.0)', '1.1.0 (7)'])('refuses a version already live on production under the name %j', async (name) => {
+    const t = await setup(
+      { builds: [build('2', '1.1.0', 'c2', ['internal'])] },
+      [],
+      undefined,
+      [{ versionCodes: ['7'], status: 'completed', name, releaseNotes: {} }],
+    );
+    const e = await prepareRelease(t.deps, { appId: 'muazzin' }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ReleaseError);
+    expect((e as Error).message).toBe(
+      'Version 1.1.0 is already live on production for muazzin. Merge the version-bump PR on bisicos/muazzin and ship a new build first.',
+    );
+    expect(ghCalls(t.github, 'openPullRequest')).toEqual([]);
+  });
+
+  it('does not mistake a similar version name for the same version', async () => {
+    const t = await setup(
+      { builds: [build('2', '1.1.0', 'c2', ['internal'])] },
+      [],
+      undefined,
+      [{ versionCodes: ['7'], status: 'completed', name: '11.1.0', releaseNotes: {} }, { versionCodes: ['8'], status: 'completed', name: '1.1.01', releaseNotes: {} }],
+    );
+    await expect(prepareRelease(t.deps, { appId: 'muazzin', dryRun: true })).resolves.toMatchObject({ version: '1.1.0' });
+  });
+
+  it('warns in the body on the first release that notes came from the last 50 commits', async () => {
+    const t = await setup({ builds: [build('2', '1.1.0', 'c2', ['internal'])] });
+    const r = await prepareRelease(t.deps, { appId: 'muazzin', dryRun: true });
+    expect(r.body).toContain('> First storehub release: notes were drafted from the last 50 commits — review them carefully.');
+    const later = await prepareRelease(s.deps, { appId: 'muazzin', dryRun: true });
+    expect(later.body).not.toContain('First storehub release');
   });
 });

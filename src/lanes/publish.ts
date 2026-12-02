@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { checkPlayContent, checkReleaseNotes, hasErrors } from '../check/check.js';
-import { listApps, listReleases, loadApp, readLedger, writeLedger, writeRelease } from '../config/load.js';
+import { listReleases, loadApp, readLedger, writeLedger, writeRelease } from '../config/load.js';
 import type { AppConfig, LedgerBuild, ReleaseFile } from '../config/schema.js';
 import { readBrand } from '../content/brand.js';
 import { readPlayListings } from '../content/listing.js';
@@ -9,7 +9,7 @@ import { diffPlay } from '../diff/diff.js';
 import { userFacingCommits } from '../git/commits.js';
 import { findBuild, lastOnTrack, markTrack } from '../ledger/ledger.js';
 import { applyPlan, planFromDiff, type PublishPlan } from '../play/publish.js';
-import { readLiveState } from '../play/state.js';
+import { namesVersion, readLiveState } from '../play/state.js';
 import type { Issue, ReleaseNotes, TrackRelease } from '../types.js';
 import { nextVersion } from '../version/version.js';
 import type { LaneDeps } from './deps.js';
@@ -125,6 +125,12 @@ export async function publishApp(
   // 2. Build the whole plan from the live state.
   const live = await readLiveState(deps.play, ['production']);
   const production = live.tracks.production ?? [];
+  // F2: never two releases under one version. The pending build itself may already be live (a re-run records it).
+  if (pending && production.some((r) => !r.versionCodes.includes(pending.buildNumber) && namesVersion(r, pending.version))) {
+    throw new PublishError(
+      `Version ${pending.version} is already live on production for ${app.id}. Merge the version-bump PR on ${app.repo} and ship a new build first.`,
+    );
+  }
   const diff = diffPlay(live, { listings });
   const plan: PublishPlan = {
     listings: planFromDiff(diff, listings),
@@ -240,26 +246,11 @@ export async function publishApp(
   return { committed: result.committed, summary, ...(bumpPrUrl ? { bumpPrUrl } : {}), ...(error ? { error } : {}) };
 }
 
+/** One app's outcome in a `storehub publish` run. */
 export interface PublishHubResult {
   appId: string;
   ok: boolean;
   summary: string;
   committed: boolean;
   error?: string;
-}
-
-export async function publishHub(
-  deps: LaneDeps,
-  o: { dryRun: boolean; prNumber?: number },
-): Promise<{ results: PublishHubResult[] }> {
-  const results: PublishHubResult[] = [];
-  for (const appId of await listApps(deps.hubDir)) {
-    try {
-      const r = await publishApp(deps, { appId, dryRun: o.dryRun, ...(o.prNumber !== undefined ? { prNumber: o.prNumber } : {}) });
-      results.push({ appId, ok: !r.error, summary: r.summary, committed: r.committed, ...(r.error ? { error: r.error } : {}) });
-    } catch (e) {
-      results.push({ appId, ok: false, summary: `Publish failed for ${appId}: ${message(e)}`, committed: false, error: message(e) });
-    }
-  }
-  return { results };
 }

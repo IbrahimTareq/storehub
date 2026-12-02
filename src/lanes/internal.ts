@@ -3,7 +3,7 @@ import { draftNotes, NEUTRAL_NOTE } from '../ai/draft-notes.js';
 import { hasErrors } from '../check/check.js';
 import { loadApp, readLedger, writeLedger } from '../config/load.js';
 import { readBrand } from '../content/brand.js';
-import { findBuild, markTrack, previousBuild, recordBuild } from '../ledger/ledger.js';
+import { markTrack, previousBuild, recordBuild } from '../ledger/ledger.js';
 import { applyPlan } from '../play/publish.js';
 import type { BuildEvent, Issue, ReleaseNotes, TrackRelease } from '../types.js';
 import type { LaneDeps } from './deps.js';
@@ -27,7 +27,7 @@ async function lookupInternal(deps: LaneDeps): Promise<TrackRelease[]> {
 export async function handleBuild(
   deps: LaneDeps,
   e: BuildEvent,
-): Promise<{ status: 'recorded' | 'duplicate'; usedFallback: boolean; issueUrl?: string }> {
+): Promise<{ status: 'recorded' | 'duplicate'; usedFallback: boolean; issueUrl?: string; notOnInternal?: true }> {
   const app = await loadApp(deps.hubDir, e.app);
   const rec = recordBuild(await readLedger(deps.hubDir, e.app), e, deps.now());
   // A build already on internal is done. An android build recorded without it is resumed (an earlier run failed
@@ -91,7 +91,7 @@ export async function handleBuild(
       `Build ${e.buildNumber} (commit ${e.commitSha}) was not on the internal track after ${LOOKUP_ATTEMPTS} lookups, ` +
         `${LOOKUP_INTERVAL_MS / 1000}s apart. It is recorded in the ledger, but no tester notes were attached.`,
     );
-    return { status: 'recorded', usedFallback, issueUrl: issue.url };
+    return { status: 'recorded', usedFallback, issueUrl: issue.url, notOnInternal: true };
   }
 
   const updated = releases.map((r) => (r.versionCodes.includes(e.buildNumber) ? { ...r, releaseNotes: notes } : r));

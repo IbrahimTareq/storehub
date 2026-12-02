@@ -25,6 +25,8 @@ export interface CliDeps {
   github: () => Promise<GitHubClient>;
   model: (hub: HubConfig) => Promise<TextModel>;
   now: () => string;
+  /** Passed to the lanes; tests inject an instant one. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** One readline for the whole run, so piped answers are not lost between questions. */
@@ -103,5 +105,6 @@ export async function laneDeps(d: CliDeps, appId: string): Promise<LaneDeps> {
     github: lazy(() => d.github()),
     model: lazy(() => d.model(hub)),
     now: d.now,
+    ...(d.sleep ? { sleep: d.sleep } : {}),
   };
 }

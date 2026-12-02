@@ -102,6 +102,7 @@ describe('handleBuild', () => {
     const r = await handleBuild(t.deps, ev);
     expect(r.status).toBe('recorded');
     expect(r.issueUrl).toBe('https://github.com/bisicos/store-hub/issues/1');
+    expect(r.notOnInternal).toBe(true);
     expect(t.fake.editsOpened).toBe(5);
     expect(t.fake.editsCommitted).toBe(0);
     expect(t.fake.editsDeleted).toBe(5);

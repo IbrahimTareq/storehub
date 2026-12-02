@@ -8,7 +8,7 @@ import { serializeNotes } from '../content/notes.js';
 import { readPlayListings } from '../content/listing.js';
 import { diffPlay, renderDiffMarkdown } from '../diff/diff.js';
 import { findBuild, lastOnTrack, latestUnreleased } from '../ledger/ledger.js';
-import { readLiveState } from '../play/state.js';
+import { namesVersion, readLiveState } from '../play/state.js';
 import type { Issue } from '../types.js';
 import type { LaneDeps } from './deps.js';
 
@@ -38,6 +38,13 @@ export async function prepareRelease(
   const pending = (await listReleases(deps.hubDir, o.appId)).find((r) => r.status === 'pending');
   if (pending) throw new ReleaseError(`A release for ${app.id} is already pending (${pending.version}). Merge or close its PR first.`);
 
+  const live = await readLiveState(deps.play, ['production']);
+  if ((live.tracks.production ?? []).some((r) => namesVersion(r, version))) {
+    throw new ReleaseError(
+      `Version ${version} is already live on production for ${app.id}. Merge the version-bump PR on ${app.repo} and ship a new build first.`,
+    );
+  }
+
   const appDir = join(deps.hubDir, 'apps', app.id);
   const play = app.stores.play;
   const base = lastOnTrack(ledger, 'production')?.commitSha ?? null;
@@ -46,7 +53,6 @@ export async function prepareRelease(
   const drafted = await draftNotes({ model: deps.model, commits, languages: play.languages, audience: 'public', brand });
 
   const listings = await readPlayListings(appDir);
-  const live = await readLiveState(deps.play, ['production']);
   const diff = diffPlay(live, { listings });
   const issues = [
     ...checkPlayContent({ listings, notes: drafted.notes, requiredLanguages: play.languages, brand }),
@@ -68,6 +74,8 @@ export async function prepareRelease(
     ...(hasErrors(issues) ? ['**Checks failed — this PR cannot be merged until the errors below are fixed.**', ''] : []),
     renderDiffMarkdown(app.id, diff, { notes: { version, notes: drafted.notes }, issues }).trimEnd(),
     '',
+    // With no production build to compare against, compareCommits returns the last 50 commits.
+    ...(base === null ? ['> First storehub release: notes were drafted from the last 50 commits — review them carefully.', ''] : []),
     `Promotes build ${build.buildNumber} (${version}) along ${play.promotionPath.join(' -> ')}, first rollout step ${play.rollout.steps[0]}%.`,
     '',
     '- [ ] Notes reviewed in every language',

@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readLedger, readRelease, writeLedger, writeRelease } from '../../src/config/load.js';
@@ -90,6 +90,16 @@ describe('storehub internal', () => {
     expect(gitArgs(h.runs).some((a) => a.startsWith('commit') || a.startsWith('push'))).toBe(false);
   });
 
+  it('exits 1 when the build never shows up on internal, after committing the ledger', async () => {
+    const h = await cliHarness({ runner: changed, deps: { sleep: async () => {} } });
+    const r = await h.run('internal', '--payload', JSON.stringify(payload));
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain('was not found on the internal track');
+    expect(r.stdout).toContain('Opened https://github.com/bisicos/store-hub/issues/1');
+    expect((await readLedger(h.hubDir, 'muazzin')).builds[0]!.buildNumber).toBe('2');
+    expect(gitArgs(h.runs)).toEqual(['add -- apps/muazzin/state', 'diff --cached --quiet', 'commit -m chore(muazzin): record build 2 [skip ci]', 'pull --rebase', 'push']);
+  });
+
   it('exits 2 on an invalid payload without printing a stack', async () => {
     const h = await cliHarness();
     const r = await h.run('internal', '--payload', '{"app":"muazzin"}');
@@ -176,6 +186,20 @@ describe('storehub publish', () => {
     const j = JSON.parse(r.stdout) as { results: { appId: string; ok: boolean }[] };
     expect(j.results).toEqual([expect.objectContaining({ appId: 'muazzin', ok: false })]);
     expect(h.fake.editsCommitted).toBe(0);
+  });
+
+  it('reports per app and continues past a failure', async () => {
+    const { h } = await publishSetup();
+    await cp(join(h.hubDir, 'apps/muazzin'), join(h.hubDir, 'apps/broken'), { recursive: true });
+    await writeFile(join(h.hubDir, 'apps/broken/app.yml'), 'id: broken\n');
+    const r = await h.run('--json', 'publish');
+    expect(r.code).toBe(1);
+    const j = JSON.parse(r.stdout) as { results: { appId: string; ok: boolean; committed: boolean }[] };
+    expect(j.results.map((x) => [x.appId, x.ok, x.committed])).toEqual([
+      ['broken', false, false],
+      ['muazzin', true, true],
+    ]);
+    expect((await readRelease(h.hubDir, 'muazzin', '1.0.0'))!.status).toBe('published');
   });
 
   it('--app exits 1 on a PublishError', async () => {
