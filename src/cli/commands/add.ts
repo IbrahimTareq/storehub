@@ -35,7 +35,7 @@ type Notify = { workflow: string; already: true } | { workflow: string; prUrl: s
 
 const PR_TITLE = 'Notify storehub of new Android production builds';
 
-/** The first workflow that can take the notify job (or already has it), on the current checkout. */
+/** The first workflow that can take the notify job (or already has it), in the working tree. */
 async function findTarget(appPath: string, template: string) {
   for (const workflow of await workflows(appPath)) {
     const before = await readFile(join(appPath, workflow), 'utf8');
@@ -45,9 +45,17 @@ async function findTarget(appPath: string, template: string) {
   return null;
 }
 
+/** The remote default branch (`origin/HEAD`), falling back to `origin/main`. */
+async function remoteDefault(d: CliDeps, cwd: string): Promise<string> {
+  const r = await d.run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd });
+  const ref = r.stdout.trim();
+  return r.code === 0 && ref ? ref : 'origin/main';
+}
+
 /**
- * Adds the notify job on the `storehub/notify-job` branch of the app repo (reused when it exists, so a
- * failed run can be resumed) and opens a PR. Never touches the app's main.
+ * Adds the notify job on the `storehub/notify-job` branch of the app repo and opens a PR. A new branch starts
+ * from the remote default branch, not the current checkout; an existing one is reused, so a failed run can be
+ * resumed. Never touches the app's main, and switches back to the branch the repo was on.
  */
 async function addNotifyJob(ctx: Ctx, appPath: string, repo: string, appId: string, hubRepo: string): Promise<Notify> {
   const { d } = ctx;
@@ -55,30 +63,33 @@ async function addNotifyJob(ctx: Ctx, appPath: string, repo: string, appId: stri
   const template = (await readFile(join(d.templatesDir, 'app', 'eas-notify-job.yml'), 'utf8'))
     .replaceAll('{{HUB_REPO}}', hubRepo)
     .replaceAll('{{APP_ID}}', appId);
-  const found = await findTarget(appPath, template);
-  if (!found) return null;
-  const { workflow } = found;
-  if (found.result.kind === 'already') return { workflow, already: true };
-  const dirty = await mustRun(d.run, 'git', ['status', '--porcelain', '--', workflow], { cwd });
-  if (dirty.stdout.trim()) throw new CliRefusal(`Commit or stash your changes to ${workflow} first.`);
+  if ((await workflows(appPath)).length === 0) return null;
+  const dirty = (await mustRun(d.run, 'git', ['status', '--porcelain', '--', '.eas/workflows'], { cwd })).stdout
+    .split('\n').map((l) => l.slice(3).trim()).filter(Boolean);
+  if (dirty.length > 0) throw new CliRefusal(`Commit or stash your changes to ${dirty.join(', ')} first.`);
 
   const branchExists = (await mustRun(d.run, 'git', ['branch', '--list', BRANCH], { cwd })).stdout.trim() !== '';
   const original = (await d.run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd })).stdout.trim();
-  let diff: string | undefined;
-  const show = (before: string, after: string) => {
-    diff = regionDiff(workflow, before, after);
-    if (!ctx.json) d.stdout(`${diff}\n`);
-  };
-  if (!branchExists) show(found.before, found.result.text);
-  await mustRun(d.run, 'git', branchExists ? ['checkout', BRANCH] : ['checkout', '-b', BRANCH], { cwd });
+  if (branchExists) {
+    await mustRun(d.run, 'git', ['checkout', BRANCH], { cwd });
+  } else {
+    await mustRun(d.run, 'git', ['fetch', 'origin'], { cwd });
+    await mustRun(d.run, 'git', ['checkout', '-b', BRANCH, await remoteDefault(d, cwd)], { cwd });
+  }
+  // A new branch with nothing committed on it is removed again on the way out.
+  let keepBranch = branchExists;
   try {
-    // On a reused branch the job may already be committed; insert only when it is not.
-    const before = await readFile(join(appPath, workflow), 'utf8');
-    const r = branchExists ? insertNotifyJob(before, template) : found.result;
-    if (r.kind === 'none') throw new Error(`${workflow} on ${BRANCH} has no Android submit job`);
-    if (r.kind === 'inserted') {
-      if (branchExists) show(before, r.text);
-      await writeFile(join(appPath, workflow), r.text);
+    const found = await findTarget(appPath, template);
+    if (!found) return null;
+    const { workflow, before, result } = found;
+    // On the default branch the job is already there: nothing to do. On a reused branch it may be committed already.
+    if (result.kind === 'already' && !branchExists) return { workflow, already: true };
+    keepBranch = true;
+    let diff: string | undefined;
+    if (result.kind === 'inserted') {
+      diff = regionDiff(workflow, before, result.text);
+      if (!ctx.json) d.stdout(`${diff}\n`);
+      await writeFile(join(appPath, workflow), result.text);
       await mustRun(d.run, 'git', ['add', '--', workflow], { cwd });
       await mustRun(d.run, 'git', ['commit', '-m', 'ci: notify storehub of new Android production builds'], { cwd });
     }
@@ -87,7 +98,7 @@ async function addNotifyJob(ctx: Ctx, appPath: string, repo: string, appId: stri
       const open = await d.run('gh', ['pr', 'list', '--repo', repo, '--head', BRANCH, '--json', 'url', '--jq', '.[0].url // empty'], { cwd });
       if (open.code === 0 && open.stdout.trim()) return { workflow, prUrl: open.stdout.trim(), ...(diff ? { diff } : {}) };
     }
-    const submitJob = found.result.submitJob;
+    const submitJob = result.kind === 'inserted' ? result.submitJob : 'the Android submit job';
     const pr = await mustRun(d.run, 'gh', [
       'pr', 'create', '--repo', repo, '--head', BRANCH,
       '--title', PR_TITLE,
@@ -101,18 +112,16 @@ async function addNotifyJob(ctx: Ctx, appPath: string, repo: string, appId: stri
     ], { cwd });
     return { workflow, prUrl: pr.stdout.trim(), ...(diff ? { diff } : {}) };
   } finally {
-    if (original && original !== 'HEAD' && original !== BRANCH) await d.run('git', ['checkout', original], { cwd });
+    if (original && original !== 'HEAD' && original !== BRANCH) {
+      const back = await d.run('git', ['checkout', original], { cwd });
+      if (back.code === 0 && !keepBranch) await d.run('git', ['branch', '-D', BRANCH], { cwd });
+    }
   }
 }
 
-/** The stored Play key when there is one, otherwise the --key file (read only; add never stores it). */
+/** The --key file when given (read only; add never stores it), otherwise undefined: the stored key is used. */
 async function playKey(d: CliDeps, keyPath: string | undefined): Promise<string | undefined> {
-  if (keyPath === undefined) return undefined;
-  try {
-    return await d.secret('play-key');
-  } catch {
-    return readFile(resolve(d.hubDir, keyPath), 'utf8');
-  }
+  return keyPath === undefined ? undefined : readFile(resolve(d.hubDir, keyPath), 'utf8');
 }
 
 /** Writes apps/<id>/app.yml and the live listings from one read-only edit. */

@@ -1,11 +1,14 @@
-import { cp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { loadApp } from '../../src/config/load.js';
+import { createPlayClient } from '../../src/play/client.js';
 import { readPlayListings } from '../../src/content/listing.js';
 import type { PlayLiveState } from '../../src/types.js';
 import { cliHarness, copyFixture, type RunCall } from '../helpers/cli.js';
+import { createFakePlay } from '../helpers/fake-play.js';
 import type { RunResult } from '../../src/cli/run.js';
 
 const LIVE: PlayLiveState = {
@@ -65,13 +68,55 @@ describe('storehub add', () => {
 
     expect(r.stdout).toContain('+  storehub_notify:');
     const git = h.runs.filter((c) => c.cmd === 'git').map((c) => c.args.join(' '));
-    expect(git).toContain('checkout -b storehub/notify-job');
+    expect(git).toContain('checkout -b storehub/notify-job origin/main');
     expect(git).toContain('push -u origin storehub/notify-job');
     expect(git.filter((a) => a.startsWith('push')).every((a) => !/\bmain\b/.test(a))).toBe(true);
     const pr = h.runs.find((c) => c.cmd === 'gh')!;
     expect(pr.args.slice(0, 2)).toEqual(['pr', 'create']);
     expect(pr.args).toContain('bisicos/muazzin');
     expect(h.runs.every((c) => c.cwd === appDir)).toBe(true);
+  });
+
+  it("branches from the app repo's default remote branch, not the current checkout", async () => {
+    const { h, appDir } = await setup((c) =>
+      c.args[0] === 'symbolic-ref' ? { stdout: 'origin/trunk\n' } : c.args[0] === 'rev-parse' ? { stdout: 'feature/x\n' } : undefined);
+    const r = await h.run('add', appDir, '--repo', 'bisicos/muazzin');
+    expect(r.code).toBe(0);
+    const git = h.runs.filter((c) => c.cmd === 'git').map((c) => c.args.join(' '));
+    const fetch = git.indexOf('fetch origin');
+    expect(fetch).toBeGreaterThan(-1);
+    expect(git.indexOf('symbolic-ref --short refs/remotes/origin/HEAD')).toBeGreaterThan(fetch);
+    expect(git.indexOf('checkout -b storehub/notify-job origin/trunk')).toBeGreaterThan(fetch);
+    expect(git.at(-1)).toBe('checkout feature/x');
+  });
+
+  it('falls back to origin/main when origin/HEAD is not set', async () => {
+    const { h, appDir } = await setup((c) => (c.args[0] === 'symbolic-ref' ? { code: 128, stderr: 'not a symbolic ref' } : undefined));
+    expect((await h.run('add', appDir, '--repo', 'bisicos/muazzin')).code).toBe(0);
+    const git = h.runs.filter((c) => c.cmd === 'git').map((c) => c.args.join(' '));
+    expect(git).toContain('checkout -b storehub/notify-job origin/main');
+  });
+
+  it('uses an explicit --key over a stored key', async () => {
+    const keyPath = join(await mkdtemp(join(tmpdir(), 'storehub-key-')), 'key.json');
+    await writeFile(keyPath, '{"from":"file"}');
+    const hubDir = await copyFixture('hub');
+    await rm(join(hubDir, 'apps', 'muazzin'), { recursive: true });
+    const appDir = await copyFixture('app');
+    const keys: (string | undefined)[] = [];
+    const fake = createFakePlay(LIVE);
+    const h = await cliHarness({
+      hubDir,
+      deps: {
+        secret: async () => '{"from":"keychain"}',
+        playClient: async (packageName, keyJson) => {
+          keys.push(keyJson);
+          return createPlayClient({ serviceAccountJson: keyJson ?? '', packageName, fetch: fake.fetch, getAccessToken: async () => 't' });
+        },
+      },
+    });
+    expect((await h.run('add', appDir, '--repo', 'bisicos/muazzin', '--key', keyPath)).code).toBe(0);
+    expect(keys).toEqual(['{"from":"file"}']);
   });
 
   it('prints the diff before the PR line', async () => {
