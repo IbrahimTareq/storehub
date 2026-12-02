@@ -1,6 +1,3 @@
-import { Command } from 'commander';
-import { VERSION } from './index.js';
+import { runCli } from './cli/index.js';
 
-const program = new Command();
-program.name('storehub').description('Automate Google Play store releases for Expo apps').version(VERSION);
-program.parse();
+process.exitCode = await runCli(process.argv.slice(2));

@@ -1,0 +1,71 @@
+# Every push to main ships to production, by whichever route the change needs.
+# This is Expo's "deploy to production" pattern
+# (https://docs.expo.dev/eas/workflows/examples/deploy-to-production/), the same
+# as masjidaa-app's, for Android only.
+#
+# The fingerprint job hashes everything native about the app (runtimeVersion
+# uses the fingerprint policy, see app.json):
+#   - a production build with that fingerprint exists -> the Play Store binary
+#     can run this JS, so publish an OTA update to the `production` channel.
+#   - none exists -> something native changed, so build a new binary and submit
+#     it to Google Play (internal track, see eas.json).
+#
+# Ship through this workflow rather than a local `eas update`: the fingerprint
+# has to be computed with the EAS `production` environment to match EAS builds.
+#
+# Run by hand from expo.dev or with:
+#   eas workflow:run .eas/workflows/deploy-production.yml
+name: Deploy to production
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - '!.github/**'
+  workflow_dispatch: {}
+
+jobs:
+  fingerprint:
+    name: Fingerprint
+    # Same EAS environment as the builds, so the hash sees the same config.
+    environment: production
+    type: fingerprint
+
+  android_get_build:
+    name: Find Android build
+    needs: [fingerprint]
+    type: get-build
+    params:
+      fingerprint_hash: ${{ needs.fingerprint.outputs.android_fingerprint_hash }}
+      platform: android
+      profile: production
+
+  android_build:
+    name: Build Android
+    needs: [android_get_build]
+    if: ${{ !needs.android_get_build.outputs.build_id }}
+    type: build
+    params:
+      platform: android
+      profile: production
+
+  android_submit:
+    name: Submit to Google Play
+    needs: [android_build]
+    type: submit
+    params:
+      build_id: ${{ needs.android_build.outputs.build_id }}
+      profile: production
+
+  android_update:
+    name: OTA update (Android)
+    needs: [android_get_build]
+    if: ${{ needs.android_get_build.outputs.build_id }}
+    environment: production
+    type: update
+    params:
+      channel: production
+      platform: android

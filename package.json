@@ -1,6 +1,6 @@
 {
   "name": "storehub-cli",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Automate Google Play store releases for Expo apps",
   "type": "module",
   "license": "MIT",

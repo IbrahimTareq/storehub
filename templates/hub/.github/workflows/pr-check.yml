@@ -1,0 +1,31 @@
+# Checks every PR that changes store content, then rehearses the publish (dry-run: the Play edit is
+# validated and discarded) and comments the result on the PR. Exit code 1 fails the job.
+name: storehub PR check
+
+on:
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'brand/**'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check content
+        run: npx storehub-cli@0.1.0 check
+      - name: Publish dry-run
+        env:
+          STOREHUB_PLAY_KEY: ${{ secrets.STOREHUB_PLAY_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.STOREHUB_GITHUB_TOKEN }}
+        run: npx storehub-cli@0.1.0 publish --dry-run --pr ${{ github.event.number }}

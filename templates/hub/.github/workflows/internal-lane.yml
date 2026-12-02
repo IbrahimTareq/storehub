@@ -1,0 +1,37 @@
+# A new build was submitted to the internal track: record it in the ledger and attach tester notes.
+# Sent by the storehub_notify job in each app's EAS workflow.
+name: storehub internal lane
+
+on:
+  repository_dispatch:
+    types: [storehub-build]
+
+concurrency:
+  group: storehub-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  internal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Git identity
+        run: |
+          git config user.name "storehub[bot]"
+          git config user.email "storehub[bot]@users.noreply.github.com"
+      - name: Record the build and attach tester notes
+        env:
+          STOREHUB_PLAY_KEY: ${{ secrets.STOREHUB_PLAY_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.STOREHUB_GITHUB_TOKEN }}
+          # Passed through the environment, never pasted into the script.
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}
+        run: npx storehub-cli@0.1.0 internal --payload "$PAYLOAD"

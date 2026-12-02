@@ -1,0 +1,41 @@
+# Opens the release PR for a tested build: drafted public notes, listing diff and checks.
+name: storehub release
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: App id (the folder under apps/)
+        required: true
+        type: string
+      build:
+        description: Build number (defaults to the latest tested build not yet released)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Open the release PR
+        env:
+          STOREHUB_PLAY_KEY: ${{ secrets.STOREHUB_PLAY_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.STOREHUB_GITHUB_TOKEN }}
+          APP: ${{ inputs.app }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          if [ -n "$BUILD" ]; then
+            npx storehub-cli@0.1.0 release "$APP" --build "$BUILD"
+          else
+            npx storehub-cli@0.1.0 release "$APP"
+          fi

@@ -1,0 +1,54 @@
+# A merge to main that changes store content publishes it: one Play edit per app, validated, then committed.
+# Bot commits carry [skip ci], so recording the result does not run this again.
+name: storehub publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'brand/**'
+
+concurrency:
+  group: storehub-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Git identity
+        run: |
+          git config user.name "storehub[bot]"
+          git config user.email "storehub[bot]@users.noreply.github.com"
+      - name: Find the merged PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.STOREHUB_GITHUB_TOKEN }}
+        run: |
+          number="$(git log -1 --pretty=%B | sed -n 's/^Merge pull request #\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+          if [ -z "$number" ]; then
+            number="$(gh pr list --repo "$GITHUB_REPOSITORY" --search "$GITHUB_SHA" --state merged --json number --jq '.[0].number // empty')"
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        env:
+          STOREHUB_PLAY_KEY: ${{ secrets.STOREHUB_PLAY_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.STOREHUB_GITHUB_TOKEN }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          if [ -n "$PR" ]; then
+            npx storehub-cli@0.1.0 publish --pr "$PR"
+          else
+            npx storehub-cli@0.1.0 publish
+          fi
