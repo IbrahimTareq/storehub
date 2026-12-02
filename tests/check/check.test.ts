@@ -63,6 +63,32 @@ describe('checkPlayContent', () => {
     expect(issues.map((i) => [i.code, i.field])).toEqual([['placeholder', 'fullDescription']]);
   });
 
+  it.each(['Keep your todos', 'Follow us on Mastodon', 'TBDs and TODOs'])('does not flag %j as a placeholder', (text) => {
+    expect(run(en({ fullDescription: text }))).toEqual([]);
+  });
+
+  it.each(['TODO: write this', 'Price: TBD.', '(todo)'])('flags %j as a placeholder', (text) => {
+    expect(run(en({ fullDescription: text })).map((i) => i.code)).toEqual(['placeholder']);
+  });
+
+  it('counts an Arabic title in UTF-16 units: 30 passes, 31 fails', () => {
+    const t30 = 'مؤذن مواقيت الصلاة والأذان كل '.slice(0, 30);
+    expect(t30.length).toBe(30);
+    expect(run({ ar: { ...clean, title: t30 } })).toEqual([]);
+    const issues = run({ ar: { ...clean, title: `${t30}ة` } });
+    expect(issues.map((i) => [i.code, i.field, i.lang])).toEqual([['too-long', 'title', 'ar']]);
+  });
+
+  it('counts an emoji as 2 in the short description: 80 units pass, 81 fail', () => {
+    const base = 'Prayer times with a gentle athan 🕌 ';
+    const s80 = base + 'x'.repeat(80 - base.length);
+    expect(s80.length).toBe(80);
+    expect([...s80].length).toBe(79);
+    expect(run(en({ shortDescription: s80 }))).toEqual([]);
+    const issues = run(en({ shortDescription: `${s80}x` }));
+    expect(issues.map((i) => [i.code, i.field])).toEqual([['too-long', 'shortDescription']]);
+  });
+
   it('banned claim in title is an error, in full description a warning', () => {
     const t = run(en({ title: 'Best Athan app' }));
     expect(t).toHaveLength(1);

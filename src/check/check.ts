@@ -3,7 +3,8 @@ import { countChars } from '../specs/count.js';
 import { PLAY_SPEC, type LimitField } from '../specs/play.js';
 import type { Issue, Lang, PlayListings, ReleaseNotes } from '../types.js';
 
-const PLACEHOLDER = /TODO|TBD|lorem ipsum|\{\{.*?\}\}/i;
+// Whole words only (letters and digits in any script are word characters): "todos" and "mastodon" pass.
+const PLACEHOLDER = /(?<![\p{L}\p{N}])(?:TODO|TBD|lorem ipsum)(?![\p{L}\p{N}])|\{\{.*?\}\}/iu;
 const LISTING_FIELDS = ['title', 'shortDescription', 'fullDescription'] as const;
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
