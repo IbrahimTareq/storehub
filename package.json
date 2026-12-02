@@ -40,5 +40,13 @@
     "onlyBuiltDependencies": [
       "esbuild"
     ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IbrahimTareq/storehub.git"
+  },
+  "homepage": "https://github.com/IbrahimTareq/storehub#readme",
+  "bugs": {
+    "url": "https://github.com/IbrahimTareq/storehub/issues"
   }
 }
