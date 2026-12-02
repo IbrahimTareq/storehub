@@ -5,22 +5,31 @@ storehub_notify:
   name: Notify storehub
   needs: [android_build, android_submit]
   environment: production
+  # The build job's outputs (docs.expo.dev/eas/workflows/pre-packaged-jobs), passed through the
+  # environment, never pasted into the script.
+  env:
+    APP_VERSION: ${{ needs.android_build.outputs.app_version }}
+    APP_BUILD_VERSION: ${{ needs.android_build.outputs.app_build_version }}
+    GIT_COMMIT_HASH: ${{ needs.android_build.outputs.git_commit_hash }}
   steps:
     - uses: eas/checkout
     - name: Send the build to the storehub hub
       run: |
         set -euo pipefail
-        build_json="$(npx eas-cli build:view ${{ needs.android_build.outputs.build_id }} --json)"
-        payload="$(BUILD_JSON="$build_json" node -e '
-          const b = JSON.parse(process.env.BUILD_JSON);
+        payload="$(node -e '
+          const { APP_VERSION, APP_BUILD_VERSION, GIT_COMMIT_HASH } = process.env;
+          if (!APP_VERSION || !APP_BUILD_VERSION || !GIT_COMMIT_HASH) {
+            console.error("The android_build job did not report app_version, app_build_version and git_commit_hash.");
+            process.exit(1);
+          }
           process.stdout.write(JSON.stringify({
             event_type: "storehub-build",
             client_payload: {
               app: "{{APP_ID}}",
               platform: "android",
-              version: b.appVersion,
-              buildNumber: String(b.appBuildVersion),
-              commitSha: b.gitCommitHash,
+              version: APP_VERSION,
+              buildNumber: String(APP_BUILD_VERSION),
+              commitSha: GIT_COMMIT_HASH,
             },
           }));
         ')"

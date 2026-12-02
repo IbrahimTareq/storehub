@@ -58,7 +58,15 @@ describe('storehub add', () => {
     const steps = notify.steps as { uses?: string; run?: string }[];
     expect(steps[0]).toEqual({ uses: 'eas/checkout' });
     const script = steps.map((s) => s.run ?? '').join('\n');
-    expect(script).toContain('npx eas-cli build:view ${{ needs.android_build.outputs.build_id }} --json');
+    expect(script).not.toContain('build:view');
+    expect(script).not.toContain('${{');
+    // The build job's documented outputs, through the job's env, never inside the script.
+    expect(notify.env).toEqual({
+      APP_VERSION: '${{ needs.android_build.outputs.app_version }}',
+      APP_BUILD_VERSION: '${{ needs.android_build.outputs.app_build_version }}',
+      GIT_COMMIT_HASH: '${{ needs.android_build.outputs.git_commit_hash }}',
+    });
+    expect(script).toContain('process.env');
     expect(script).toContain('https://api.github.com/repos/bisicos/store-hub/dispatches');
     expect(script).toContain('storehub-build');
     expect(script).toContain('STOREHUB_DISPATCH_TOKEN');

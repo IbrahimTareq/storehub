@@ -103,7 +103,7 @@ async function addNotifyJob(ctx: Ctx, appPath: string, repo: string, appId: stri
       'pr', 'create', '--repo', repo, '--head', BRANCH,
       '--title', PR_TITLE,
       '--body', [
-        `Adds the \`storehub_notify\` job after \`${submitJob}\`. It reads the build from EAS and sends a`,
+        `Adds the \`storehub_notify\` job after \`${submitJob}\`. It sends the build's version, build number and commit as a`,
         `\`storehub-build\` repository dispatch to ${hubRepo}, which attaches tester notes on the internal track.`,
         '',
         'Before merging, add the EAS environment variable `STOREHUB_DISPATCH_TOKEN` (secret, production):',

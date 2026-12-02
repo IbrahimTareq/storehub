@@ -28,10 +28,17 @@ Set these in the repo's Actions secrets:
 
 - `STOREHUB_PLAY_KEY`: the Play service account JSON (`storehub connect play --set-github-secret` sets it)
 - `ANTHROPIC_API_KEY`: drafts tester and release notes
-- `STOREHUB_GITHUB_TOKEN`: a fine-grained token with contents and pull-requests write on this repo and the app repos
+- `STOREHUB_GITHUB_TOKEN`: a fine-grained token with **Contents: write** and **Pull requests: write** on this repo
+  and the app repos, and **Issues: write** on this repo (the internal lane opens issues here)
 
 Each app repo needs one EAS environment variable, `STOREHUB_DISPATCH_TOKEN` (secret, production environment): a
 fine-grained token allowed to send repository dispatches to this repo. `storehub add` opens the PR that uses it.
+
+## Branch protection
+
+The publish, internal-lane and rollout workflows push the bot's state commits straight to `main`. If `main` is
+protected, allow the GitHub Actions bot (and the user that owns `STOREHUB_GITHUB_TOKEN`) to push to it. Otherwise
+those pushes fail after the store change is already applied; the run says so, and re-running it records the change.
 
 ## Workflows
 
@@ -40,6 +47,16 @@ fine-grained token allowed to send repository dispatches to this repo. `storehub
 - `pr-check.yml`: checks content and rehearses the publish on every PR
 - `publish.yml`: publishes merged changes to Play
 - `rollout.yml`: run by hand to step, halt or resume a production rollout
+
+The internal lane runs in its own concurrency group (`storehub-internal`), so it may race a publish on the
+ledger. A failed run is safe to re-run.
+
+## Undo
+
+Reverting a release PR after it was published is not the undo path: Play keeps what was published. Instead:
+
+- open a follow-up PR that changes the notes or listing back; merging it publishes the old text
+- stop a rollout with `npx storehub-cli@0.1.0 rollout <app> halt` (or run the Rollout workflow with `halt`)
 
 ## Commands
 

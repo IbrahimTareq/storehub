@@ -36,7 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.STOREHUB_GITHUB_TOKEN }}
         run: |
-          number="$(git log -1 --pretty=%B | sed -n 's/^Merge pull request #\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+          number="$(git log -1 --pretty=%B "$GITHUB_SHA" | sed -n 's/^Merge pull request #\([0-9][0-9]*\).*/\1/p' | head -n 1)"
           if [ -z "$number" ]; then
             number="$(gh pr list --repo "$GITHUB_REPOSITORY" --search "$GITHUB_SHA" --state merged --json number --jq '.[0].number // empty')"
           fi

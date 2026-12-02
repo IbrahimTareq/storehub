@@ -34,7 +34,7 @@ export async function init(ctx: Ctx, dir: string, o: { repo?: string }): Promise
   await writeFile(ymlPath, (await readFile(ymlPath, 'utf8')).replace('OWNER/store-hub', hubRepo));
   await writeFile(join(target, 'brand', 'brand.md'), brandMarkdown({ name, voice, neverSay }));
 
-  await mustRun(d.run, 'git', ['init'], { cwd: target });
+  await mustRun(d.run, 'git', ['init', '-b', 'main'], { cwd: target });
   if (o.repo) {
     await mustRun(d.run, 'gh', ['repo', 'create', o.repo, '--private', '--source', '.', '--remote', 'origin'], { cwd: target });
   }

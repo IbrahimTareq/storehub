@@ -26,7 +26,7 @@ describe('storehub init', () => {
     expect((await readBrand(dir)).neverSay).toEqual(['guaranteed', 'best app ever']);
     expect((await loadHub(dir)).config.hubRepo).toMatch(/\//);
     expect(h.runs.map((c) => c.cmd)).toEqual(['git']);
-    expect(h.runs[0]).toMatchObject({ args: ['init'], cwd: dir });
+    expect(h.runs[0]).toMatchObject({ args: ['init', '-b', 'main'], cwd: dir });
     expect(h.fake.calls).toHaveLength(0);
     expect(h.github.calls).toHaveLength(0);
   });
@@ -60,6 +60,13 @@ describe('storehub init', () => {
     };
     expect(rollout.on.workflow_dispatch.inputs.action.options).toEqual(['next', 'halt', 'resume']);
     expect(rollout.concurrency.group).toBe('storehub-state');
+    const concurrency = async (w: string) =>
+      (parse(await readFile(join(dir, '.github/workflows', `${w}.yml`), 'utf8')) as { concurrency: { group: string; 'cancel-in-progress': boolean } }).concurrency;
+    // The merged PR comes from the commit that triggered the run, not whatever HEAD is.
+    expect(await readFile(join(dir, '.github/workflows/publish.yml'), 'utf8')).toContain('git log -1 --pretty=%B "$GITHUB_SHA"');
+    expect(await concurrency('publish')).toEqual({ group: 'storehub-state', 'cancel-in-progress': false });
+    // The internal lane has its own group, so a build event never waits behind (or cancels) a publish.
+    expect(await concurrency('internal-lane')).toEqual({ group: 'storehub-internal', 'cancel-in-progress': false });
   });
 
   it('refuses a directory that already has a hub', async () => {

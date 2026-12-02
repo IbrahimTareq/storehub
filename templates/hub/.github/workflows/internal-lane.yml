@@ -6,8 +6,10 @@ on:
   repository_dispatch:
     types: [storehub-build]
 
+# Its own group: a build event never queues behind a publish or rollout (each group keeps only one pending
+# run, so sharing one could drop events). It may race publish on the ledger; a failed run is safe to re-run.
 concurrency:
-  group: storehub-state
+  group: storehub-internal
   cancel-in-progress: false
 
 permissions:
