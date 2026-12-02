@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -328,11 +328,53 @@ describe('publishApp', () => {
     expect(r.committed).toBe(false);
     expect(s.fake.editsCommitted).toBe(0);
     expect(trackPuts(s.fake)).toEqual([]);
+    expect(r.summary.split('\n')[0]).toBe('Recorded muazzin: no store changes needed.');
     expect(r.summary).toContain('Build 2 was already on production; recorded as published.');
     expect((await readRelease(s.hubDir, 'muazzin', '1.0.0'))?.status).toBe('published');
     expect((await readLedger(s.hubDir, 'muazzin')).builds[1]!.tracks.map((t) => t.track)).toContain('production');
     expect(ghCalls(s.github, 'openPullRequest')).toHaveLength(1);
     expect(r.bumpPrUrl).toBe('https://github.com/bisicos/muazzin/pull/1');
+  });
+
+  it('reports committed with a recording line when the ledger write fails after the commit', async () => {
+    const s = await setup(PENDING);
+    await chmod(join(s.hubDir, 'apps/muazzin/state/ledger.yml'), 0o400);
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(s.fake.editsCommitted).toBe(1);
+    expect(r.error).toMatch(/^Recording failed after publish: /);
+    expect(r.summary).toMatch(/\n- Recording failed after publish: .+\. Re-run storehub publish to record it\.$/m);
+    expect(r.bumpPrUrl).toBeUndefined();
+    expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+    expect((await readRelease(s.hubDir, 'muazzin', '1.0.0'))?.status).toBe('pending');
+  });
+
+  it('records an already-live build in a dry run without opening an edit', async () => {
+    const s = await setup({
+      ...PENDING,
+      production: [{ versionCodes: ['2'], status: 'inProgress', userFraction: 0.1, releaseNotes: { 'en-US': 'A new widget and a crash fix.' } }],
+    });
+    const before = await snapshot(s.hubDir);
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: true });
+    expect(r.committed).toBe(false);
+    expect(r.summary.split('\n')[0]).toBe('Dry run for muazzin: no store changes needed.');
+    expect(s.fake.editsOpened).toBe(1); // the read-only live-state edit only
+    expect(s.fake.validateCalls).toBe(0);
+    expect(await snapshot(s.hubDir)).toEqual(before);
+    expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+  });
+
+  it('says a needed notes sync for the previous release is skipped by a promotion', async () => {
+    const s = await setup({
+      ...PENDING,
+      releases: [release('0.9.0', '1', 'c0', 'published'), ...PENDING.releases],
+      notes: { ...PENDING.notes, '0.9.0': { 'en-US': 'Repo notes.' } },
+    });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.summary).toContain(
+      '- Notes change for 0.9.0 skipped because this publish promotes 1.0.0; it will apply on the next publish.',
+    );
+    expect(s.fake.committed().tracks.production![0]).toEqual(LIVE_PROD[0]);
   });
 
   it('comments the summary on the hub PR when given a PR number', async () => {
@@ -354,6 +396,16 @@ describe('publishApp', () => {
 });
 
 describe('publishHub', () => {
+  it('reports ok false but committed true when recording fails after the commit', async () => {
+    const s = await setup(PENDING);
+    await chmod(join(s.hubDir, 'apps/muazzin/state/ledger.yml'), 0o400);
+    const r = await publishHub(s.deps, { dryRun: false });
+    expect(r.results).toHaveLength(1);
+    expect(r.results[0]).toMatchObject({ appId: 'muazzin', ok: false, committed: true });
+    expect(r.results[0]!.error).toMatch(/^Recording failed after publish: /);
+    expect(r.results[0]!.summary).toContain('Published muazzin: committed edit');
+  });
+
   it('reports per app and continues past a failure', async () => {
     const s = await setup(PENDING);
     await cp(join(s.hubDir, 'apps/muazzin'), join(s.hubDir, 'apps/broken'), { recursive: true });

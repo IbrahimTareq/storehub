@@ -90,7 +90,7 @@ async function openBumpPr(
 export async function publishApp(
   deps: LaneDeps,
   o: { appId: string; dryRun: boolean; prNumber?: number },
-): Promise<{ committed: boolean; summary: string; bumpPrUrl?: string }> {
+): Promise<{ committed: boolean; summary: string; bumpPrUrl?: string; error?: string }> {
   // 1. Everything that can refuse happens before any edit is opened.
   const app = await loadApp(deps.hubDir, o.appId);
   const play = app.stores.play;
@@ -175,12 +175,25 @@ export async function publishApp(
       bullets.push(`Release notes for ${syncTarget.version} (build ${syncTarget.buildNumber}) synced from the repo`);
     }
   }
+  // A promotion keeps the previous completed release as it is live, so a notes change for it waits.
+  if (promoting && pending && latestPublished && publishedNotes && Object.keys(publishedNotes).length > 0) {
+    const prev = production.find((r) => r.versionCodes.includes(latestPublished.buildNumber));
+    if (prev && !sameNotes(prev.releaseNotes, { ...prev.releaseNotes, ...publishedNotes })) {
+      bullets.push(
+        `Notes change for ${latestPublished.version} skipped because this publish promotes ${pending.version}; it will apply on the next publish.`,
+      );
+    }
+  }
 
   // 3. One edit for everything (applyPlan opens none for an empty plan).
-  const nothingToDo = plan.listings.length === 0 && plan.trackUpdates.length === 0 && !alreadyLive;
+  const storeUnchanged = plan.listings.length === 0 && plan.trackUpdates.length === 0;
   const result = await applyPlan(deps.play, plan, { dryRun: o.dryRun });
-  const head = nothingToDo
-    ? `No changes for ${app.id}.`
+  const head = storeUnchanged
+    ? alreadyLive
+      ? o.dryRun
+        ? `Dry run for ${app.id}: no store changes needed.`
+        : `Recorded ${app.id}: no store changes needed.`
+      : `No changes for ${app.id}.`
     : o.dryRun
       ? `Dry run for ${app.id}: validated edit, nothing committed.`
       : result.committed
@@ -189,18 +202,27 @@ export async function publishApp(
 
   // 4. Record only what is now true on Play, then the version bump.
   let bumpPrUrl: string | undefined;
+  let error: string | undefined;
   if (!o.dryRun && pending && pendingBuild && (result.committed || alreadyLive)) {
-    if (alreadyLive) bullets.push(`Build ${pending.buildNumber} was already on production; recorded as published.`);
     const before = lastOnTrack({ builds: ledger.builds.filter((b) => b !== pendingBuild) }, 'production');
-    // Ledger first: if the release write is lost, a re-run still sees the release pending, finds the build
-    // live and records it again (markTrack is a no-op), instead of never opening the bump PR.
-    await writeLedger(deps.hubDir, o.appId, markTrack(ledger, pending.buildNumber, 'production', deps.now()));
-    await writeRelease(deps.hubDir, o.appId, { ...pending, status: 'published', publishedAt: deps.now() });
     try {
-      bumpPrUrl = await openBumpPr(deps, app, pendingBuild, before?.commitSha ?? null);
-      bullets.push(`Opened version bump PR: ${bumpPrUrl}`);
+      // Ledger first: if the release write is lost, a re-run still sees the release pending, finds the build
+      // live and records it again (markTrack is a no-op), instead of never opening the bump PR.
+      await writeLedger(deps.hubDir, o.appId, markTrack(ledger, pending.buildNumber, 'production', deps.now()));
+      await writeRelease(deps.hubDir, o.appId, { ...pending, status: 'published', publishedAt: deps.now() });
     } catch (e) {
-      bullets.push(`Version bump PR failed: ${message(e)}`);
+      // Play already has the change: report it as committed, and leave the bump PR for the re-run.
+      error = `Recording failed after publish: ${message(e)}`;
+      bullets.push(`${error}. Re-run storehub publish to record it.`);
+    }
+    if (!error) {
+      if (alreadyLive) bullets.push(`Build ${pending.buildNumber} was already on production; recorded as published.`);
+      try {
+        bumpPrUrl = await openBumpPr(deps, app, pendingBuild, before?.commitSha ?? null);
+        bullets.push(`Opened version bump PR: ${bumpPrUrl}`);
+      } catch (e) {
+        bullets.push(`Version bump PR failed: ${message(e)}`);
+      }
     }
   } else if (o.dryRun && alreadyLive && pending) {
     bullets.push(`Build ${pending.buildNumber} is already on production; it would be recorded as published.`);
@@ -215,7 +237,7 @@ export async function publishApp(
       summary += `\n- Comment on PR #${o.prNumber} failed: ${message(e)}`;
     }
   }
-  return { committed: result.committed, summary, ...(bumpPrUrl ? { bumpPrUrl } : {}) };
+  return { committed: result.committed, summary, ...(bumpPrUrl ? { bumpPrUrl } : {}), ...(error ? { error } : {}) };
 }
 
 export interface PublishHubResult {
@@ -234,7 +256,7 @@ export async function publishHub(
   for (const appId of await listApps(deps.hubDir)) {
     try {
       const r = await publishApp(deps, { appId, dryRun: o.dryRun, ...(o.prNumber !== undefined ? { prNumber: o.prNumber } : {}) });
-      results.push({ appId, ok: true, summary: r.summary, committed: r.committed });
+      results.push({ appId, ok: !r.error, summary: r.summary, committed: r.committed, ...(r.error ? { error: r.error } : {}) });
     } catch (e) {
       results.push({ appId, ok: false, summary: `Publish failed for ${appId}: ${message(e)}`, committed: false, error: message(e) });
     }
