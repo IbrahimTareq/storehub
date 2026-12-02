@@ -86,7 +86,9 @@ describe('publishApp', () => {
 
     expect(r.committed).toBe(true);
     expect(s.fake.editsCommitted).toBe(1);
+    // The staged rollout keeps the current completed release, unchanged, for everyone else.
     expect(s.fake.committed().tracks.production).toEqual([
+      LIVE_PROD[0],
       { versionCodes: ['2'], status: 'inProgress', userFraction: 0.1, releaseNotes: { 'en-US': 'A new widget and a crash fix.' } },
     ]);
 
@@ -125,6 +127,65 @@ describe('publishApp', () => {
     await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
     expect(s.fake.committed().tracks.production).toEqual([
       { versionCodes: ['2'], status: 'completed', releaseNotes: { 'en-US': 'A new widget and a crash fix.' } },
+    ]);
+  });
+
+  it('keeps only the newest completed release byte-for-byte in a staged promotion', async () => {
+    const newest: TrackRelease = { versionCodes: ['1'], status: 'completed', releaseNotes: { 'en-US': 'First release.', 'fr-FR': 'Première.' }, name: '0.9.0' };
+    const s = await setup({ ...PENDING, production: [{ versionCodes: ['0'], status: 'completed', releaseNotes: {} }, newest] });
+    await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    const prod = s.fake.committed().tracks.production!;
+    expect(prod).toHaveLength(2);
+    expect(prod[0]).toEqual(newest);
+    expect(prod[1]!.versionCodes).toEqual(['2']);
+  });
+
+  it('refuses to promote while a rollout is in progress, before any write edit', async () => {
+    const s = await setup({
+      ...PENDING,
+      production: [...LIVE_PROD, { versionCodes: ['9'], status: 'halted', userFraction: 0.5, releaseNotes: {} }],
+    });
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow(
+      'A rollout is already in progress on production for muazzin (build 9). Finish or halt it with storehub rollout before releasing.',
+    );
+    expect(s.fake.editsOpened).toBe(1); // the read-only live-state edit
+    expect(s.fake.editsCommitted).toBe(0);
+    expect(trackPuts(s.fake)).toEqual([]);
+    expect((await readRelease(s.hubDir, 'muazzin', '1.0.0'))?.status).toBe('pending');
+  });
+
+  it('does not let old published notes that match live block a listing-only publish', async () => {
+    const s = await setup({
+      releases: [release('0.9.0', '1', 'c0', 'published')],
+      notes: { '0.9.0': { 'en-US': 'Results guaranteed.' } },
+      production: [{ versionCodes: ['1'], status: 'completed', releaseNotes: { 'en-US': 'Results guaranteed.' } }],
+      liveListings: (repo) => ({ 'en-US': { ...repo['en-US']!, title: 'Old title' } }),
+    });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(trackPuts(s.fake)).toEqual([]);
+  });
+
+  it('refuses to sync published notes that fail checks, before any write edit', async () => {
+    const s = await setup({
+      releases: [release('0.9.0', '1', 'c0', 'published')],
+      notes: { '0.9.0': { 'en-US': 'Results guaranteed.' } },
+    });
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow('Checks failed for muazzin');
+    expect(s.fake.editsOpened).toBe(1);
+    expect(s.fake.editsCommitted).toBe(0);
+  });
+
+  it('notes sync keeps languages that are only live', async () => {
+    const s = await setup({
+      ledger: { builds: [build('1', '0.9.0', 'c0', ['internal', 'production'])] },
+      releases: [release('0.9.0', '1', 'c0', 'published')],
+      notes: { '0.9.0': { 'en-US': 'Repo notes.' } },
+      production: [{ versionCodes: ['1'], status: 'completed', releaseNotes: { 'en-US': 'Edited on Play.', 'fr-FR': 'Notes en français.' } }],
+    });
+    await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(s.fake.committed().tracks.production).toEqual([
+      { versionCodes: ['1'], status: 'completed', releaseNotes: { 'en-US': 'Repo notes.', 'fr-FR': 'Notes en français.' } },
     ]);
   });
 

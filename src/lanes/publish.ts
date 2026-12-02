@@ -37,6 +37,12 @@ function productionRelease(r: ReleaseFile, notes: ReleaseNotes): TrackRelease {
     : { versionCodes: [r.buildNumber], status: 'inProgress', userFraction: first / 100, releaseNotes: notes };
 }
 
+/** The live completed release with the highest version code, if any. */
+function latestCompleted(releases: TrackRelease[]): TrackRelease | undefined {
+  const top = (r: TrackRelease) => Math.max(...r.versionCodes.map(Number));
+  return releases.filter((r) => r.status === 'completed').reduce<TrackRelease | undefined>((a, r) => (!a || top(r) > top(a) ? r : a), undefined);
+}
+
 /** The ledger build a pending release names; production only takes builds that were on internal. */
 function testedBuild(ledger: Awaited<ReturnType<typeof readLedger>>, r: ReleaseFile): LedgerBuild {
   const b = findBuild(ledger, r.buildNumber);
@@ -109,14 +115,12 @@ export async function publishApp(
 
   const listings = await readPlayListings(appDir);
   const brand = await readBrand(deps.hubDir, appDir);
-  const issues = [
-    ...checkPlayContent({ listings, requiredLanguages: play.languages, brand, ...(pendingNotes ? { notes: pendingNotes } : {}) }),
-    // The latest published notes may be rewritten on Play by the notes sync, so they must pass too.
-    ...(publishedNotes && Object.keys(publishedNotes).length > 0 ? checkReleaseNotes(publishedNotes, play.languages, brand) : []),
-  ];
-  if (hasErrors(issues)) {
-    throw new PublishError(`Checks failed for ${app.id}:\n${issues.filter((i) => i.level === 'error').map(formatIssue).join('\n')}`);
-  }
+  const refuseOnErrors = (issues: Issue[]) => {
+    if (hasErrors(issues)) {
+      throw new PublishError(`Checks failed for ${app.id}:\n${issues.filter((i) => i.level === 'error').map(formatIssue).join('\n')}`);
+    }
+  };
+  refuseOnErrors(checkPlayContent({ listings, requiredLanguages: play.languages, brand, ...(pendingNotes ? { notes: pendingNotes } : {}) }));
 
   // 2. Build the whole plan from the live state.
   const live = await readLiveState(deps.play, ['production']);
@@ -139,8 +143,17 @@ export async function publishApp(
   const alreadyLive = pending !== undefined && production.some((r) => r.versionCodes.includes(pending.buildNumber));
   const promoting = pending !== undefined && !alreadyLive;
   if (promoting && pending && pendingNotes) {
+    const rolling = production.filter((r) => r.status === 'inProgress' || r.status === 'halted');
+    if (rolling.length > 0) {
+      throw new PublishError(
+        `A rollout is already in progress on production for ${app.id} (build ${rolling.flatMap((r) => r.versionCodes).join(', ')}). ` +
+          'Finish or halt it with storehub rollout before releasing.',
+      );
+    }
     const rel = productionRelease(pending, pendingNotes);
-    plan.trackUpdates.push({ track: 'production', releases: [rel] });
+    // A staged rollout keeps the current completed release serving everyone outside the fraction.
+    const current = rel.status === 'inProgress' ? latestCompleted(production) : undefined;
+    plan.trackUpdates.push({ track: 'production', releases: current ? [current, rel] : [rel] });
     bullets.push(`Promoted build ${pending.buildNumber} (${pending.version}) to production at ${pending.rollout.steps[0]}%`);
   }
 
@@ -149,10 +162,15 @@ export async function publishApp(
   const syncNotes = alreadyLive ? pendingNotes : publishedNotes;
   if (syncTarget && syncNotes && Object.keys(syncNotes).length > 0) {
     const liveRelease = production.find((r) => r.versionCodes.includes(syncTarget.buildNumber));
-    if (liveRelease && !sameNotes(liveRelease.releaseNotes, syncNotes)) {
+    // Repo notes win per language; a language only live is kept, never dropped.
+    const merged = liveRelease ? { ...liveRelease.releaseNotes, ...syncNotes } : undefined;
+    if (liveRelease && merged && !sameNotes(liveRelease.releaseNotes, merged)) {
+      // Only notes that are about to be pushed are checked; old notes matching live never block a publish.
+      // The live-state edit is already deleted, so this still refuses before any write edit is opened.
+      refuseOnErrors(checkReleaseNotes(merged, play.languages, brand));
       plan.trackUpdates.push({
         track: 'production',
-        releases: production.map((r) => (r === liveRelease ? { ...r, releaseNotes: syncNotes } : r)),
+        releases: production.map((r) => (r === liveRelease ? { ...r, releaseNotes: merged } : r)),
       });
       bullets.push(`Release notes for ${syncTarget.version} (build ${syncTarget.buildNumber}) synced from the repo`);
     }
