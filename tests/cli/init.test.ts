@@ -7,7 +7,7 @@ import { loadHub } from '../../src/config/load.js';
 import { readBrand } from '../../src/content/brand.js';
 import { cliHarness } from '../helpers/cli.js';
 
-const WORKFLOWS = ['internal-lane', 'release', 'pr-check', 'publish'];
+const WORKFLOWS = ['internal-lane', 'release', 'pr-check', 'publish', 'rollout'];
 const answers = ['Muazzin', 'Calm and plain. Short sentences.', 'guaranteed, best app ever'];
 
 describe('storehub init', () => {
@@ -51,7 +51,15 @@ describe('storehub init', () => {
       const doc = parse(text) as { jobs: Record<string, { 'runs-on': string }> };
       expect(Object.values(doc.jobs).every((j) => j['runs-on'] === 'ubuntu-latest')).toBe(true);
       expect(text).toContain('npx storehub-cli@0.1.0');
+      // Workflows that commit state check out main itself, not the triggering ref.
+      if (/contents: write/.test(text)) expect(text).toContain('ref: main');
     }
+    expect(await readFile(join(dir, '.gitignore'), 'utf8')).toMatch(/^\*\.json$/m);
+    const rollout = parse(await readFile(join(dir, '.github/workflows/rollout.yml'), 'utf8')) as {
+      on: { workflow_dispatch: { inputs: { action: { options: string[] } } } }; concurrency: { group: string };
+    };
+    expect(rollout.on.workflow_dispatch.inputs.action.options).toEqual(['next', 'halt', 'resume']);
+    expect(rollout.concurrency.group).toBe('storehub-state');
   });
 
   it('refuses a directory that already has a hub', async () => {

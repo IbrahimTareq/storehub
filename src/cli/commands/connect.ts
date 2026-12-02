@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { loadApp, loadHub } from '../../config/load.js';
 import { PlayApiError, type PlayClient } from '../../play/client.js';
 import { mustRun } from '../run.js';
@@ -53,6 +53,8 @@ export async function connect(
   const path = resolve(d.hubDir, o.key);
   const keyJson = await readFile(path, 'utf8');
   parseKey(keyJson, path);
+  const rel = relative(resolve(d.hubDir), path);
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) d.stderr('Key file is inside the hub repo; keep it out of git.\n');
   const app = await loadApp(d.hubDir, o.app);
 
   const checks = await checkPlay(await d.playClient(app.stores.play.packageName, keyJson));

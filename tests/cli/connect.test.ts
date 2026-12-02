@@ -63,6 +63,14 @@ describe('storehub connect play', () => {
     expect(r.stdout).not.toContain('SECRET-KEY-MATERIAL');
   });
 
+  it('warns when the key file is inside the hub repo', async () => {
+    const s = await setup();
+    await writeFile(join(s.h.hubDir, 'key.json'), KEY);
+    const r = await s.h.run('connect', 'play', '--app', 'muazzin', '--key', 'key.json');
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain('Key file is inside the hub repo; keep it out of git.');
+  });
+
   it('--json prints the checks', async () => {
     const s = await setup();
     const r = await s.h.run('--json', 'connect', 'play', '--app', 'muazzin', '--key', s.keyPath);

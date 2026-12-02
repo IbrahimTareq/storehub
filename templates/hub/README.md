@@ -12,6 +12,16 @@ This private repo holds the store listings, release notes and release state for 
 - `apps/<id>/notes/<version>/<lang>.txt`: production release notes
 - `apps/<id>/state/` and `apps/<id>/releases/`: maintained by the bot; don't edit by hand
 
+## Adding an app
+
+```sh
+npx storehub-cli@0.1.0 add <app-repo-path> --key <service-account.json>
+npx storehub-cli@0.1.0 connect play --app <id> --key <service-account.json> --set-github-secret
+```
+
+`add` uses the key only for a read-only pull and never stores it. `connect` checks every permission, then stores
+the key in your keychain and sets the hub secret. Keep the key file outside this repo.
+
 ## Secrets
 
 Set these in the repo's Actions secrets:
@@ -29,6 +39,7 @@ fine-grained token allowed to send repository dispatches to this repo. `storehub
 - `release.yml`: run by hand to open the release PR for a tested build
 - `pr-check.yml`: checks content and rehearses the publish on every PR
 - `publish.yml`: publishes merged changes to Play
+- `rollout.yml`: run by hand to step, halt or resume a production rollout
 
 ## Commands
 

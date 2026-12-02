@@ -45,7 +45,8 @@ export async function runCli(argv: string[], o: { cwd?: string; deps?: Partial<C
     .action(action((c, store: string, opts: { app: string; key: string; setGithubSecret?: boolean }) => connect(c, store, opts)));
   program.command('add').description('add an Expo app: app.yml, live listings, and a PR adding the notify job')
     .argument('<app-repo-path>').option('--repo <owner/name>', 'the app GitHub repo (default: its origin remote)')
-    .action(action((c, path: string, opts: { repo?: string }) => add(c, path, opts)));
+    .option('--key <path>', 'Play service account JSON for the read-only pull when none is stored (not stored)')
+    .action(action((c, path: string, opts: { repo?: string; key?: string }) => add(c, path, opts)));
   program.command('pull').description('write the live Play listing into the hub (read-only)')
     .argument('<app>').action(action((c, app: string) => pull(c, app)));
   program.command('check').description('check listings and pending notes (no store access)')

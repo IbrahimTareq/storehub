@@ -41,7 +41,8 @@ export async function init(ctx: Ctx, dir: string, o: { repo?: string }): Promise
   emit(ctx, { dir: target, hubRepo, repoCreated: Boolean(o.repo) }, [
     `Created the hub in ${target}.`,
     o.repo ? `Created the private repo ${o.repo} (not pushed yet).` : 'Set hubRepo in storehub.yml, or re-run with --repo owner/name.',
-    'Next: storehub connect play --app <id> --key <service-account.json>, then storehub add <app-repo-path>.',
+    'Next: storehub add <app-repo-path> --key <service-account.json>,',
+    'then storehub connect play --app <id> --key <service-account.json> --set-github-secret.',
   ]);
   return 0;
 }

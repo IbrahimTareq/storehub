@@ -45,7 +45,8 @@ function stdinPrompter(): { prompt: (q: string) => Promise<string>; close: () =>
   return {
     async prompt(q) {
       open();
-      process.stdout.write(q);
+      // stderr, so --json output on stdout stays valid JSON.
+      process.stderr.write(q);
       if (lines.length) return lines.shift()!;
       if (closed) return '';
       return new Promise((resolve) => waiting.push(resolve));

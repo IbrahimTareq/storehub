@@ -1,4 +1,4 @@
-import { cp, readFile, rm } from 'node:fs/promises';
+import { cp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -104,13 +104,48 @@ describe('storehub add', () => {
     expect(r.stdout).toContain('already');
   });
 
-  it('refuses an app that is already in the hub', async () => {
+  it('resumes when the app is already in the hub for the same package: no Play read, straight to the notify PR', async () => {
     const appDir = await copyFixture('app');
     const h = await cliHarness({ live: LIVE });
+    const appYml = await readFile(join(h.hubDir, 'apps/muazzin/app.yml'), 'utf8');
+    const r = await h.run('add', appDir, '--repo', 'bisicos/muazzin');
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('already in the hub');
+    expect(h.fake.calls).toHaveLength(0);
+    expect(await readFile(join(h.hubDir, 'apps/muazzin/app.yml'), 'utf8')).toBe(appYml);
+    expect(h.runs.some((c) => c.cmd === 'gh' && c.args[1] === 'create')).toBe(true);
+  });
+
+  it('refuses when the hub has the app id for another package', async () => {
+    const appDir = await copyFixture('app');
+    const h = await cliHarness({ live: LIVE });
+    const path = join(h.hubDir, 'apps/muazzin/app.yml');
+    await writeFile(path, (await readFile(path, 'utf8')).replace('com.muazzin.app', 'com.other.app'));
     const r = await h.run('add', appDir, '--repo', 'bisicos/muazzin');
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('already');
+    expect(r.stderr).toContain('already in the hub for com.other.app');
     expect(h.runs).toHaveLength(0);
+  });
+
+  it('reuses an existing storehub/notify-job branch and its open PR', async () => {
+    const { h, appDir } = await setup((c) =>
+      c.args[0] === 'branch' ? { stdout: '  storehub/notify-job\n' }
+        : c.cmd === 'gh' && c.args[1] === 'list' ? { stdout: 'https://github.com/bisicos/muazzin/pull/3\n' } : undefined);
+    const r = await h.run('add', appDir, '--repo', 'bisicos/muazzin');
+    expect(r.code).toBe(0);
+    const git = h.runs.filter((c) => c.cmd === 'git').map((c) => c.args.join(' '));
+    expect(git).toContain('checkout storehub/notify-job');
+    expect(git).not.toContain('checkout -b storehub/notify-job');
+    expect(h.runs.some((c) => c.cmd === 'gh' && c.args[1] === 'create')).toBe(false);
+    expect(r.stdout).toContain('https://github.com/bisicos/muazzin/pull/3');
+  });
+
+  it('refuses when the workflow file has uncommitted changes', async () => {
+    const { h, appDir } = await setup((c) => (c.args[0] === 'status' ? { stdout: ` M ${WF}\n` } : undefined));
+    const r = await h.run('add', appDir, '--repo', 'bisicos/muazzin');
+    expect(r.code).toBe(1);
+    expect(r.stderr.trim()).toBe(`Commit or stash your changes to ${WF} first.`);
+    expect(h.runs.some((c) => c.args[0] === 'checkout')).toBe(false);
   });
 
   it('--json prints one JSON document', async () => {

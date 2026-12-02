@@ -79,7 +79,7 @@ describe('storehub internal', () => {
     expect(r.code).toBe(0);
     expect((await readLedger(h.hubDir, 'muazzin')).builds[0]!.tracks[0]!.track).toBe('internal');
     const git = gitArgs(h.runs);
-    expect(git).toEqual(['add -- apps/muazzin/state', 'diff --cached --quiet', 'commit -m chore(muazzin): record build 2 [skip ci]', 'push']);
+    expect(git).toEqual(['add -- apps/muazzin/state', 'diff --cached --quiet', 'commit -m chore(muazzin): record build 2 [skip ci]', 'pull --rebase', 'push']);
     expect(h.runs.every((c) => c.cwd === h.hubDir)).toBe(true);
   });
 
@@ -188,7 +188,7 @@ describe('storehub publish', () => {
 });
 
 describe('storehub rollout', () => {
-  it('steps the rollout and records it in the release file', async () => {
+  it('steps the rollout, records it in the release file and commits it', async () => {
     const base = await cliHarness();
     await writeRelease(base.hubDir, 'muazzin', { ...pending, status: 'published', publishedAt: 'x' });
     const live: PlayLiveState = { details: { defaultLanguage: 'en-US' }, listings: {}, tracks: { production: [{ versionCodes: ['2'], status: 'inProgress', userFraction: 0.1, releaseNotes: {} }] } };
@@ -197,7 +197,9 @@ describe('storehub rollout', () => {
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual({ app: 'muazzin', fraction: 0.5, status: 'inProgress' });
     expect((await readRelease(h.hubDir, 'muazzin', '1.0.0'))!.rollout.currentIndex).toBe(1);
-    expect(h.runs).toHaveLength(0);
+    expect(gitArgs(h.runs)).toEqual([
+      'add -- apps/muazzin/releases', 'diff --cached --quiet', 'commit -m chore(muazzin): rollout next [skip ci]', 'pull --rebase', 'push',
+    ]);
   });
 
   it('exits 1 on a RolloutError', async () => {
@@ -210,6 +212,34 @@ describe('storehub rollout', () => {
   it('rejects an unknown action', async () => {
     const h = await cliHarness();
     expect((await h.run('rollout', 'muazzin', 'sideways')).code).toBe(1);
+  });
+});
+
+describe('pushing state from a stale checkout', () => {
+  const internal: TrackRelease[] = [{ versionCodes: ['2'], status: 'completed', releaseNotes: {} }];
+  const live: PlayLiveState = { details: { defaultLanguage: 'en-US' }, listings: {}, tracks: { internal } };
+
+  it('rebases and retries once when the first push is rejected', async () => {
+    let pushes = 0;
+    const h = await cliHarness({ live, runner: (c) => changed(c) ?? (c.args[0] === 'push' && ++pushes === 1 ? { code: 1, stderr: 'rejected' } : undefined) });
+    const r = await h.run('internal', '--payload', JSON.stringify(payload));
+    expect(r.code).toBe(0);
+    expect(gitArgs(h.runs).slice(2)).toEqual(['commit -m chore(muazzin): record build 2 [skip ci]', 'pull --rebase', 'push', 'pull --rebase', 'push']);
+  });
+
+  it('exits 1 saying the store change was applied when both pushes fail', async () => {
+    const h = await cliHarness({ live, runner: (c) => changed(c) ?? (c.args[0] === 'push' ? { code: 1, stderr: 'rejected' } : undefined) });
+    const r = await h.run('internal', '--payload', JSON.stringify(payload));
+    expect(r.code).toBe(1);
+    expect(r.stderr.trim()).toBe('State changes for muazzin could not be pushed; the store change WAS applied. Run storehub publish again to record it.');
+    expect(gitArgs(h.runs).filter((a) => a === 'push')).toHaveLength(2);
+  });
+
+  it('aborts a failed rebase before retrying', async () => {
+    let pulls = 0;
+    const h = await cliHarness({ live, runner: (c) => changed(c) ?? (c.args[0] === 'pull' && ++pulls === 1 ? { code: 1 } : undefined) });
+    expect((await h.run('internal', '--payload', JSON.stringify(payload))).code).toBe(0);
+    expect(gitArgs(h.runs).slice(3)).toEqual(['pull --rebase', 'rebase --abort', 'pull --rebase', 'push']);
   });
 });
 

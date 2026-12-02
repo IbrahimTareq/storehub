@@ -1,0 +1,45 @@
+# Steps, halts or resumes the production rollout of the latest published release, then records the step.
+name: storehub rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: App id (the folder under apps/)
+        required: true
+        type: string
+      action:
+        description: What to do with the rollout
+        required: true
+        type: choice
+        options: [next, halt, resume]
+
+concurrency:
+  group: storehub-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  rollout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Git identity
+        run: |
+          git config user.name "storehub[bot]"
+          git config user.email "storehub[bot]@users.noreply.github.com"
+      - name: Rollout
+        env:
+          STOREHUB_PLAY_KEY: ${{ secrets.STOREHUB_PLAY_KEY }}
+          GITHUB_TOKEN: ${{ secrets.STOREHUB_GITHUB_TOKEN }}
+          APP: ${{ inputs.app }}
+          ACTION: ${{ inputs.action }}
+        run: npx storehub-cli@0.1.0 rollout "$APP" "$ACTION"
