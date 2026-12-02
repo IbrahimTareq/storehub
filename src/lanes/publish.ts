@@ -175,12 +175,12 @@ export async function publishApp(
       bullets.push(`Release notes for ${syncTarget.version} (build ${syncTarget.buildNumber}) synced from the repo`);
     }
   }
-  // A promotion keeps the previous completed release as it is live, so a notes change for it waits.
+  // A promotion keeps the previous completed release as it is live; afterwards only the promoted release's notes sync.
   if (promoting && pending && latestPublished && publishedNotes && Object.keys(publishedNotes).length > 0) {
     const prev = production.find((r) => r.versionCodes.includes(latestPublished.buildNumber));
     if (prev && !sameNotes(prev.releaseNotes, { ...prev.releaseNotes, ...publishedNotes })) {
       bullets.push(
-        `Notes change for ${latestPublished.version} skipped because this publish promotes ${pending.version}; it will apply on the next publish.`,
+        `Notes change for ${latestPublished.version} was not pushed: this publish promotes ${pending.version}, and only the latest release's notes are synced.`,
       );
     }
   }

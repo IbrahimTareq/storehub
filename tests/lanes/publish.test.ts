@@ -364,7 +364,7 @@ describe('publishApp', () => {
     expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
   });
 
-  it('says a needed notes sync for the previous release is skipped by a promotion', async () => {
+  it('says a notes change for the previous release was not pushed by a promotion', async () => {
     const s = await setup({
       ...PENDING,
       releases: [release('0.9.0', '1', 'c0', 'published'), ...PENDING.releases],
@@ -372,7 +372,7 @@ describe('publishApp', () => {
     });
     const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
     expect(r.summary).toContain(
-      '- Notes change for 0.9.0 skipped because this publish promotes 1.0.0; it will apply on the next publish.',
+      "- Notes change for 0.9.0 was not pushed: this publish promotes 1.0.0, and only the latest release's notes are synced.",
     );
     expect(s.fake.committed().tracks.production![0]).toEqual(LIVE_PROD[0]);
   });
