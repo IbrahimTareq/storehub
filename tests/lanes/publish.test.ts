@@ -1,0 +1,308 @@
+import { cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { readLedger, readRelease, writeLedger, writeRelease } from '../../src/config/load.js';
+import type { HubConfig, Ledger, ReleaseFile } from '../../src/config/schema.js';
+import { readPlayListings } from '../../src/content/listing.js';
+import { writeNotes } from '../../src/content/notes.js';
+import type { LaneDeps } from '../../src/lanes/deps.js';
+import { publishApp, publishHub } from '../../src/lanes/publish.js';
+import { createPlayClient } from '../../src/play/client.js';
+import type { PlayListings, ReleaseNotes, TrackRelease } from '../../src/types.js';
+import { createFakeGitHubClient } from '../helpers/fake-github.js';
+import { FakeModel } from '../helpers/fake-model.js';
+import { createFakePlay } from '../helpers/fake-play.js';
+
+const hub: HubConfig = { hubRepo: 'bisicos/store-hub', ai: { provider: 'anthropic', models: { draft: 'd', classify: 'c' } } };
+const NOW = '2026-12-01T00:00:00Z';
+const APP_JSON = '{\n  "expo": {\n    "name": "Muazzin",\n    "version": "1.0.0",\n    "android": {\n      "package": "com.muazzin.app"\n    }\n  }\n}\n';
+const commits = [
+  { sha: 'c0', message: 'chore: init' },
+  { sha: 'c1', message: 'fix: crash on launch' },
+  { sha: 'c2', message: 'feat: new widget' },
+];
+
+const build = (n: string, version: string, sha: string, tracks: string[]) => ({
+  app: 'muazzin', platform: 'android' as const, version, buildNumber: n, commitSha: sha,
+  tracks: tracks.map((track) => ({ track, at: '2026-11-20T00:00:00Z' })), receivedAt: '2026-11-20T00:00:00Z',
+});
+const release = (version: string, buildNumber: string, commitSha: string, status: 'pending' | 'published', steps = [10, 50, 100]): ReleaseFile => ({
+  version, buildNumber, commitSha, status, rollout: { steps, currentIndex: 0 }, createdAt: '2026-11-25T00:00:00Z',
+  ...(status === 'published' ? { publishedAt: '2026-11-21T00:00:00Z' } : {}),
+});
+
+const LEDGER: Ledger = { builds: [build('1', '0.9.0', 'c0', ['internal', 'production']), build('2', '1.0.0', 'c2', ['internal'])] };
+const LIVE_PROD: TrackRelease[] = [{ versionCodes: ['1'], status: 'completed', releaseNotes: { 'en-US': 'First release.' } }];
+
+interface SetupOpts {
+  ledger?: Ledger;
+  releases?: ReleaseFile[];
+  notes?: Record<string, ReleaseNotes>;
+  production?: TrackRelease[] | null;
+  liveListings?: (repo: PlayListings) => PlayListings;
+  appJson?: string | null;
+  appYml?: (s: string) => string;
+}
+
+async function setup(o: SetupOpts = {}) {
+  const hubDir = await mkdtemp(join(tmpdir(), 'storehub-'));
+  await cp(join(import.meta.dirname, '../fixtures/hub'), hubDir, { recursive: true });
+  const appDir = join(hubDir, 'apps', 'muazzin');
+  if (o.appYml) await writeFile(join(appDir, 'app.yml'), o.appYml(await readFile(join(appDir, 'app.yml'), 'utf8')));
+  await writeLedger(hubDir, 'muazzin', o.ledger ?? LEDGER);
+  for (const r of o.releases ?? []) await writeRelease(hubDir, 'muazzin', r);
+  for (const [v, n] of Object.entries(o.notes ?? {})) await writeNotes(appDir, v, n);
+  const repoListings = await readPlayListings(appDir);
+  const production = o.production === undefined ? LIVE_PROD : o.production;
+  const fake = createFakePlay({
+    details: { defaultLanguage: 'en-US' },
+    listings: o.liveListings ? o.liveListings(repoListings) : repoListings,
+    tracks: production === null ? {} : { production },
+  });
+  const appJson = o.appJson === undefined ? APP_JSON : o.appJson;
+  const github = createFakeGitHubClient({
+    commits: { 'bisicos/muazzin': commits },
+    files: appJson === null ? {} : { 'bisicos/muazzin:app.json': appJson },
+  });
+  const play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.muazzin.app', fetch: fake.fetch, getAccessToken: async () => 't' });
+  const deps: LaneDeps = { hubDir, hub, github, model: new FakeModel([]), play, now: () => NOW };
+  return { deps, github, fake, hubDir, appDir };
+}
+
+const ghCalls = (g: { calls: { method: string; args: unknown[] }[] }, m: string) => g.calls.filter((c) => c.method === m);
+const trackPuts = (f: { calls: { method: string; path: string }[] }) => f.calls.filter((c) => c.method === 'PUT' && c.path.includes('/tracks/'));
+const snapshot = async (hubDir: string) => ({
+  ledger: await readFile(join(hubDir, 'apps/muazzin/state/ledger.yml'), 'utf8'),
+  release: await readFile(join(hubDir, 'apps/muazzin/releases/1.0.0.yml'), 'utf8').catch(() => null),
+});
+
+const PENDING = { releases: [release('1.0.0', '2', 'c2', 'pending')], notes: { '1.0.0': { 'en-US': 'A new widget and a crash fix.' } } };
+
+describe('publishApp', () => {
+  it('promotes a pending release, records it and opens the version bump PR', async () => {
+    const s = await setup(PENDING);
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+
+    expect(r.committed).toBe(true);
+    expect(s.fake.editsCommitted).toBe(1);
+    expect(s.fake.committed().tracks.production).toEqual([
+      { versionCodes: ['2'], status: 'inProgress', userFraction: 0.1, releaseNotes: { 'en-US': 'A new widget and a crash fix.' } },
+    ]);
+
+    const rel = await readRelease(s.hubDir, 'muazzin', '1.0.0');
+    expect(rel?.status).toBe('published');
+    expect(rel?.publishedAt).toBe(NOW);
+    const b2 = (await readLedger(s.hubDir, 'muazzin')).builds.find((b) => b.buildNumber === '2')!;
+    expect(b2.tracks.map((t) => t.track)).toEqual(['internal', 'production']);
+
+    expect(ghCalls(s.github, 'compareCommits')[0]!.args).toEqual(['bisicos/muazzin', 'c0', 'c2']);
+    const branch = ghCalls(s.github, 'createBranchWithFiles');
+    expect(branch).toHaveLength(1);
+    const bo = branch[0]!.args[0] as { repo: string; base: string; branch: string; files: Record<string, string> };
+    expect(bo.repo).toBe('bisicos/muazzin');
+    expect(bo.base).toBe('main');
+    expect(bo.branch).toBe('storehub/bump-1.1.0');
+    expect(bo.files).toEqual({ 'app.json': APP_JSON.replace('"version": "1.0.0"', '"version": "1.1.0"') });
+    const prs = ghCalls(s.github, 'openPullRequest');
+    expect(prs).toHaveLength(1);
+    expect(prs[0]!.args[0]).toEqual({
+      repo: 'bisicos/muazzin',
+      base: 'main',
+      head: 'storehub/bump-1.1.0',
+      title: 'chore: bump version to 1.1.0',
+      body: 'Next builds will carry 1.1.0. Opened by storehub after publishing 1.0.0 (2).',
+    });
+    expect(r.bumpPrUrl).toBe('https://github.com/bisicos/muazzin/pull/1');
+
+    const editId = s.fake.calls.find((c) => c.path.endsWith(':commit'))!.path.split('/')[2]!.split(':')[0];
+    expect(r.summary.split('\n')[0]).toBe(`Published muazzin: committed edit ${editId}`);
+    expect(r.summary).toContain('Promoted build 2 (1.0.0) to production at 10%');
+  });
+
+  it('releases to everyone with status completed when the first step is 100', async () => {
+    const s = await setup({ ...PENDING, releases: [release('1.0.0', '2', 'c2', 'pending', [100])] });
+    await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(s.fake.committed().tracks.production).toEqual([
+      { versionCodes: ['2'], status: 'completed', releaseNotes: { 'en-US': 'A new widget and a crash fix.' } },
+    ]);
+  });
+
+  it('commits listing-only changes with no track updates', async () => {
+    const s = await setup({
+      liveListings: (repo) => ({ 'en-US': { ...repo['en-US']!, shortDescription: 'Old short description.' } }),
+    });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(s.fake.editsCommitted).toBe(1);
+    expect(trackPuts(s.fake)).toEqual([]);
+    expect(s.fake.committed().listings['en-US']!.shortDescription).toBe('Prayer times and athan reminders, with casting to your speaker.');
+    expect(r.summary).toContain('Listing updated: en-US');
+    expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+  });
+
+  it('opens no edit when checks fail', async () => {
+    const s = await setup({ ...PENDING });
+    await writeFile(join(s.appDir, 'listing/play/en-US/title.txt'), 'x'.repeat(31));
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow('Checks failed for muazzin');
+    expect(s.fake.editsOpened).toBe(0);
+    expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+  });
+
+  it('opens no edit when the pending release notes fail checks', async () => {
+    const s = await setup({ ...PENDING, notes: { '1.0.0': { 'en-US': 'x'.repeat(501) } } });
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow('Checks failed for muazzin');
+    expect(s.fake.editsOpened).toBe(0);
+  });
+
+  it('dry run commits nothing and changes no files', async () => {
+    const s = await setup(PENDING);
+    const before = await snapshot(s.hubDir);
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: true });
+    expect(r.committed).toBe(false);
+    expect(s.fake.editsCommitted).toBe(0);
+    expect(s.fake.validateCalls).toBe(1);
+    expect(s.fake.committed().tracks.production).toEqual(LIVE_PROD);
+    expect(await snapshot(s.hubDir)).toEqual(before);
+    expect(r.summary.split('\n')[0]).toBe('Dry run for muazzin: validated edit, nothing committed.');
+    expect(ghCalls(s.github, 'createBranchWithFiles')).toEqual([]);
+    expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+  });
+
+  it('syncs reverted notes for the latest published release and nothing else', async () => {
+    const other: TrackRelease = { versionCodes: ['0'], status: 'completed', releaseNotes: { 'en-US': 'Older.' }, name: 'old' };
+    const s = await setup({
+      ledger: { builds: [build('1', '0.9.0', 'c0', ['internal', 'production'])] },
+      releases: [release('0.9.0', '1', 'c0', 'published')],
+      notes: { '0.9.0': { 'en-US': 'Repo notes.' } },
+      production: [{ versionCodes: ['1'], status: 'inProgress', userFraction: 0.5, releaseNotes: { 'en-US': 'Edited on Play.' } }, other],
+    });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(trackPuts(s.fake)).toHaveLength(1);
+    expect(s.fake.committed().tracks.production).toEqual([
+      { versionCodes: ['1'], status: 'inProgress', userFraction: 0.5, releaseNotes: { 'en-US': 'Repo notes.' } },
+      other,
+    ]);
+    expect(r.summary).toContain('Release notes for 0.9.0 (build 1) synced from the repo');
+    expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+  });
+
+  it('throws on two pending releases before opening an edit', async () => {
+    const s = await setup({ ...PENDING, releases: [release('1.0.0', '2', 'c2', 'pending'), release('1.0.1', '2', 'c2', 'pending')] });
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow(
+      'muazzin has more than one pending release (1.0.0, 1.0.1)',
+    );
+    expect(s.fake.editsOpened).toBe(0);
+  });
+
+  it('refuses a pending build that never reached internal', async () => {
+    const s = await setup({ ...PENDING, ledger: { builds: [build('1', '0.9.0', 'c0', ['internal', 'production']), build('2', '1.0.0', 'c2', [])] } });
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow(
+      'Build 2 never reached the internal track; production only takes tested builds.',
+    );
+    expect(s.fake.editsOpened).toBe(0);
+  });
+
+  it('returns No changes with nothing to do and opens no edit to change anything', async () => {
+    const s = await setup({ releases: [release('0.9.0', '1', 'c0', 'published')], notes: { '0.9.0': { 'en-US': 'First release.' } } });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r).toEqual({ committed: false, summary: 'No changes for muazzin.' });
+    expect(s.fake.editsCommitted).toBe(0);
+    // Only the read-only edit for the live state, which is deleted.
+    expect(s.fake.editsOpened).toBe(1);
+    expect(s.fake.editsDeleted).toBe(1);
+  });
+
+  it('comments No changes on the hub PR too', async () => {
+    const s = await setup({ releases: [release('0.9.0', '1', 'c0', 'published')], notes: { '0.9.0': { 'en-US': 'First release.' } } });
+    await publishApp(s.deps, { appId: 'muazzin', dryRun: false, prNumber: 3 });
+    expect(ghCalls(s.github, 'commentOnPullRequest').map((c) => c.args)).toEqual([['bisicos/store-hub', 3, 'No changes for muazzin.']]);
+  });
+
+  it('handles a missing production track', async () => {
+    const s = await setup({ production: null });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.summary).toBe('No changes for muazzin.');
+  });
+
+  it('throws on an unsupported promotion path before any edit is opened', async () => {
+    const s = await setup({
+      ...PENDING,
+      appYml: (y) => `${y}    promotionPath:\n      - internal\n      - beta\n      - production\n`,
+    });
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow(
+      'Promotion path internal -> beta -> production is not supported yet',
+    );
+    expect(s.fake.editsOpened).toBe(0);
+  });
+
+  it('is idempotent: a re-run after a successful publish changes nothing', async () => {
+    const s = await setup(PENDING);
+    await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    const committedBefore = s.fake.editsCommitted;
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r).toEqual({ committed: false, summary: 'No changes for muazzin.' });
+    expect(s.fake.editsCommitted).toBe(committedBefore);
+    expect(trackPuts(s.fake)).toHaveLength(1);
+    expect(ghCalls(s.github, 'openPullRequest')).toHaveLength(1);
+  });
+
+  it('keeps the publish when the bump PR fails', async () => {
+    const s = await setup({ ...PENDING, appJson: null });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(r.bumpPrUrl).toBeUndefined();
+    expect(r.summary).toContain('Version bump PR failed: not found: bisicos/muazzin:app.json');
+    expect((await readRelease(s.hubDir, 'muazzin', '1.0.0'))?.status).toBe('published');
+    expect((await readLedger(s.hubDir, 'muazzin')).builds[1]!.tracks.map((t) => t.track)).toContain('production');
+  });
+
+  it('records a pending build that is already on production without promoting it again', async () => {
+    const s = await setup({
+      ...PENDING,
+      production: [{ versionCodes: ['2'], status: 'inProgress', userFraction: 0.1, releaseNotes: { 'en-US': 'A new widget and a crash fix.' } }],
+    });
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+    expect(r.committed).toBe(false);
+    expect(s.fake.editsCommitted).toBe(0);
+    expect(trackPuts(s.fake)).toEqual([]);
+    expect(r.summary).toContain('Build 2 was already on production; recorded as published.');
+    expect((await readRelease(s.hubDir, 'muazzin', '1.0.0'))?.status).toBe('published');
+    expect((await readLedger(s.hubDir, 'muazzin')).builds[1]!.tracks.map((t) => t.track)).toContain('production');
+    expect(ghCalls(s.github, 'openPullRequest')).toHaveLength(1);
+    expect(r.bumpPrUrl).toBe('https://github.com/bisicos/muazzin/pull/1');
+  });
+
+  it('comments the summary on the hub PR when given a PR number', async () => {
+    const s = await setup(PENDING);
+    const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false, prNumber: 7 });
+    expect(ghCalls(s.github, 'commentOnPullRequest').map((c) => c.args)).toEqual([['bisicos/store-hub', 7, r.summary]]);
+  });
+
+  it('deletes the edit and writes nothing when the commit fails', async () => {
+    const s = await setup(PENDING);
+    const fail = createFakePlay(s.fake.committed(), { failOn: (q) => (q.path.endsWith(':commit') ? { status: 500 } : undefined) });
+    s.deps.play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.muazzin.app', fetch: fail.fetch, getAccessToken: async () => 't' });
+    const before = await snapshot(s.hubDir);
+    await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow();
+    expect(fail.editsCommitted).toBe(0);
+    expect(await snapshot(s.hubDir)).toEqual(before);
+    expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+  });
+});
+
+describe('publishHub', () => {
+  it('reports per app and continues past a failure', async () => {
+    const s = await setup(PENDING);
+    await cp(join(s.hubDir, 'apps/muazzin'), join(s.hubDir, 'apps/broken'), { recursive: true });
+    await writeFile(join(s.hubDir, 'apps/broken/app.yml'), 'id: broken\n');
+    const r = await publishHub(s.deps, { dryRun: false });
+    expect(r.results.map((x) => [x.appId, x.ok, x.committed])).toEqual([
+      ['broken', false, false],
+      ['muazzin', true, true],
+    ]);
+    expect(r.results[0]!.error).toBeTruthy();
+    expect(r.results[1]!.summary).toContain('Published muazzin');
+  });
+});
