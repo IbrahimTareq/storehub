@@ -33,7 +33,11 @@ const captionsPath = (appDir: string, lang: Lang) =>
   join(appDir, 'screenshots', 'captions', `${safeSegment('lang', lang)}.yml`);
 
 export async function readScenes(appDir: string): Promise<Scenes> {
-  return Scenes.parse(parse(await readFile(scenesPath(appDir), 'utf8')));
+  const parsed = Scenes.safeParse(parse(await readFile(scenesPath(appDir), 'utf8')));
+  if (!parsed.success) {
+    throw new Error(`screenshots/scenes.yml is empty or invalid: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
+  }
+  return parsed.data;
 }
 
 export async function readCaptions(appDir: string, lang: Lang): Promise<CaptionFile> {
@@ -65,6 +69,9 @@ export function checkCaptions(scenes: Scenes, captionsByLang: Record<Lang, Capti
       if (!known.has(c.id)) {
         issues.push({ level: 'error', code: 'caption-unknown-scene', field: `captions.${c.id}`, lang, message: `caption "${c.id}" in ${lang} matches no scene` });
         continue;
+      }
+      if (c.headline.trim() === '') {
+        issues.push({ level: 'error', code: 'caption-empty', field: `captions.${c.id}.headline`, lang, message: `headline of "${c.id}" in ${lang} is empty` });
       }
       const h = countChars(c.headline);
       if (h > CAPTION_STYLE.headline) {
@@ -166,7 +173,10 @@ export async function draftCaptions(o: {
     };
 
     let result = await run();
-    const errs = result.issues.filter((i) => i.level === 'error');
+    // Only errors on captions we asked the model to write are worth a retry; locked or stale entries are not its to fix.
+    const errs = result.issues.filter(
+      (i) => i.level === 'error' && toWrite.some((id) => i.field === `captions.${id}` || i.field.startsWith(`captions.${id}.`)),
+    );
     if (errs.length > 0) result = await run(errs);
     captions[lang] = result.file;
     issues.push(...result.issues);

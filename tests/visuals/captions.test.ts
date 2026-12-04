@@ -103,6 +103,48 @@ describe('draftCaptions', () => {
   });
 });
 
+describe('draftCaptions retry scope and stale entries', () => {
+  it('does not retry for locked over-limit or stale unknown-scene captions, and keeps the stale one', async () => {
+    const existing: Record<string, CaptionFile> = {
+      en: { captions: [{ id: 'home', headline: 'h'.repeat(50), locked: true }, { id: 'ghost', headline: 'old' }] },
+    };
+    const model = new FakeModel([{ captions: [{ id: 'qibla', headline: 'ok' }] }]);
+    const r = await draftCaptions({ model, brand, scenes, languages: ['en'], existing });
+    expect(model.calls).toHaveLength(1);
+    expect(r.captions['en']!.captions.map((c) => c.id)).toEqual(['home', 'qibla', 'ghost']);
+    expect(r.issues.map((i) => i.code).sort()).toEqual(['caption-too-long', 'caption-unknown-scene']);
+  });
+
+  it('feeds back only errors for requested scenes', async () => {
+    const existing: Record<string, CaptionFile> = {
+      en: { captions: [{ id: 'home', headline: 'h'.repeat(50), locked: true }] },
+    };
+    const model = new FakeModel([
+      { captions: [{ id: 'qibla', headline: 'q'.repeat(45) }] },
+      { captions: [{ id: 'qibla', headline: 'fine' }] },
+    ]);
+    await draftCaptions({ model, brand, scenes, languages: ['en'], existing });
+    expect(model.calls).toHaveLength(2);
+    expect(model.calls[1]!.prompt).toContain('"qibla"');
+    expect(model.calls[1]!.prompt).not.toContain('"home"');
+  });
+});
+
+describe('caption-empty and blank scenes', () => {
+  it('flags a blank headline', () => {
+    const issues = checkCaptions(scenes, { en: { captions: [{ id: 'home', headline: '  ' }, { id: 'qibla', headline: 'x' }] } }, ['en']);
+    expect(issues).toEqual([expect.objectContaining({ code: 'caption-empty', lang: 'en' })]);
+  });
+
+  it('gives a clear error for an empty scenes.yml', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sc2-'));
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    await mkdir(join(dir, 'screenshots'), { recursive: true });
+    await writeFile(join(dir, 'screenshots', 'scenes.yml'), '\n');
+    await expect(readScenes(dir)).rejects.toThrow('screenshots/scenes.yml is empty or invalid');
+  });
+});
+
 describe('caption files', () => {
   it('round-trips and treats a missing file as empty', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'cap-'));
