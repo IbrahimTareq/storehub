@@ -147,6 +147,24 @@ describe('getDashboardData', () => {
     expect(missing.issues.some((i) => i.code === 'caption-missing')).toBe(true);
   });
 
+  it('refetches a cache read before images were set up once the app has graphics/play', async () => {
+    const s = await setup();
+    const { rm } = await import('node:fs/promises');
+    const graphics = join(s.hubDir, 'apps/muazzin/graphics');
+    await cp(graphics, `${graphics}.bak`, { recursive: true });
+    await rm(graphics, { recursive: true });
+    const before = (await getDashboardData(s.deps, {})).apps[0]!;
+    expect(before.live.state?.images).toBeUndefined();
+    const calls = s.fake.calls.length;
+    await cp(`${graphics}.bak`, graphics, { recursive: true });
+    const after = (await getDashboardData(s.deps, {})).apps[0]!;
+    expect(s.fake.calls.length).toBeGreaterThan(calls);
+    expect(after.live.state?.images?.['en-US']?.icon).toHaveLength(1);
+    const again = s.fake.calls.length;
+    await getDashboardData(s.deps, {});
+    expect(s.fake.calls.length).toBe(again);
+  });
+
   it('isolates a broken app and 404s an unknown one', async () => {
     const s = await setup();
     await mkdir(join(s.hubDir, 'apps/broken'), { recursive: true });

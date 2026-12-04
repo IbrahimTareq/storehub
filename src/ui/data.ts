@@ -62,16 +62,18 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * The live Play state for an app, from the cache unless `refresh` is set or nothing is cached. A failed
- * read keeps the old cache (if any) and reports the error message only. The cache holds image URLs, never
- * credentials.
+ * read keeps the old cache (if any) and reports the error message only. With `needsImages`, a cache
+ * without images counts as stale. The cache holds image URLs, never credentials.
  */
 export async function readLiveCached(
   appId: string,
   load: () => Promise<PlayLiveState>,
-  o: { refresh: boolean; now: () => string },
+  o: { refresh: boolean; now: () => string; needsImages?: boolean },
 ): Promise<{ state: PlayLiveState | null; fetchedAt: string | null; error?: string }> {
   const cached = await readCache(appId);
-  if (cached && !o.refresh) return { state: cached.state, fetchedAt: cached.fetchedAt };
+  // A cache read before the app set up images has none; once it has, that cache is stale.
+  const stale = o.needsImages === true && cached !== null && cached.state.images === undefined;
+  if (cached && !o.refresh && !stale) return { state: cached.state, fetchedAt: cached.fetchedAt };
   try {
     const state = await load();
     const fetchedAt = o.now();
@@ -122,7 +124,7 @@ async function buildApp(d: CliDeps, appId: string, refresh: boolean): Promise<Ap
   const live = await readLiveCached(
     app.id,
     async () => readLiveState(await d.playClient(play.packageName), ['internal', 'production'], imagesSetUp ? { images: imageTypes } : {}),
-    { refresh, now: d.now },
+    { refresh, now: d.now, needsImages: imagesSetUp },
   );
   const diff = live.state ? diffPlay(live.state, { listings, images: repoImages }) : null;
 
