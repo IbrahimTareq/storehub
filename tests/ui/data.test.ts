@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import type { ReleaseFile } from '../../src/config/schema.js';
 import { readPlayListings } from '../../src/content/listing.js';
 import { createPlayClient } from '../../src/play/client.js';
 import type { TrackRelease } from '../../src/types.js';
-import { getDashboardData, readLiveCached } from '../../src/ui/data.js';
+import { getDashboardData, NotFoundError, readLiveCached } from '../../src/ui/data.js';
 import { createFakePlay, type FakePlay } from '../helpers/fake-play.js';
 import { liveImages, validImages, writeImages } from '../helpers/images.js';
 import { makePng } from '../helpers/png.js';
@@ -128,5 +128,33 @@ describe('getDashboardData', () => {
     expect(app.repo.images).toEqual({});
     expect(app.issues.some((i) => i.code === 'images-not-set-up')).toBe(true);
     expect(app.live.state?.images).toBeUndefined();
+  });
+
+  it('isolates a broken app and 404s an unknown one', async () => {
+    const s = await setup();
+    await mkdir(join(s.hubDir, 'apps/broken'), { recursive: true });
+    await writeFile(join(s.hubDir, 'apps/broken/app.yml'), 'id: [unclosed');
+    const data = await getDashboardData(s.deps, {});
+    expect(data.apps.map((a) => a.id)).toEqual(['broken', 'muazzin']);
+    expect(data.apps[0]!.issues[0]).toMatchObject({ level: 'error', code: 'app-unreadable' });
+    expect(data.apps[0]!.diff).toBeNull();
+    expect(data.apps[1]!.name).toBe('Muazzin');
+    expect(data.apps[1]!.issues.some((i) => i.code === 'app-unreadable')).toBe(false);
+    await expect(getDashboardData(s.deps, { appId: 'nope' })).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('treats a malformed cache as a miss and survives an unwritable cache', async () => {
+    const r1 = await readLiveCached('z', async () => ({ details: { defaultLanguage: 'en-US' }, listings: {}, tracks: {} }), { refresh: false, now: () => NOW });
+    expect(r1.fetchedAt).toBe(NOW);
+    await writeFile(join(cache, 'live', 'z.json'), '{"fetchedAt":"x","state":{}}');
+    let n = 0;
+    await readLiveCached('z', async () => (n++, { details: { defaultLanguage: 'en-US' }, listings: {}, tracks: {} }), { refresh: false, now: () => NOW });
+    expect(n).toBe(1);
+    const blocked = join(cache, 'blocked');
+    await writeFile(blocked, '');
+    process.env.STOREHUB_CACHE_DIR = blocked;
+    const r2 = await readLiveCached('w', async () => ({ details: { defaultLanguage: 'en-US' }, listings: {}, tracks: {} }), { refresh: true, now: () => NOW });
+    expect(r2.error).toBeUndefined();
+    expect(r2.state).not.toBeNull();
   });
 });

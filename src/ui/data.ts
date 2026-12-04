@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { enabledImageTypes } from '../brand/kit.js';
@@ -47,7 +47,9 @@ const cachePath = (appId: string) => join(cacheRoot(), 'live', `${safeSegment('a
 
 async function readCache(appId: string): Promise<{ fetchedAt: string; state: PlayLiveState } | null> {
   try {
-    return JSON.parse(await readFile(cachePath(appId), 'utf8'));
+    const v = JSON.parse(await readFile(cachePath(appId), 'utf8'));
+    const ok = v && typeof v.fetchedAt === 'string' && v.state && typeof v.state === 'object' && v.state.listings && typeof v.state.listings === 'object';
+    return ok ? v : null;
   } catch {
     return null;
   }
@@ -70,15 +72,22 @@ export async function readLiveCached(
   try {
     const state = await load();
     const fetchedAt = o.now();
-    const path = cachePath(appId);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, JSON.stringify({ fetchedAt, state }), 'utf8');
+    try {
+      const path = cachePath(appId);
+      await mkdir(dirname(path), { recursive: true });
+      const tmp = `${path}.${process.pid}.tmp`;
+      await writeFile(tmp, JSON.stringify({ fetchedAt, state }), 'utf8');
+      await rename(tmp, path);
+    } catch {
+      // A cache that cannot be written must not lose the state just read.
+    }
     return { state, fetchedAt };
   } catch (e) {
     return { state: cached?.state ?? null, fetchedAt: cached?.fetchedAt ?? null, error: messageOf(e) };
   }
 }
 
+/** The release with the highest version code: the newest build on the track, whatever its status. */
 function summarise(releases: TrackRelease[] | undefined): TrackSummary | undefined {
   if (!releases?.length) return undefined;
   const top = (r: TrackRelease) => Math.max(0, ...r.versionCodes.map(Number).filter((n) => !Number.isNaN(n)));
@@ -172,9 +181,37 @@ async function buildApp(d: CliDeps, appId: string, refresh: boolean): Promise<Ap
   return view;
 }
 
+/** An app id that is not in the hub; the server maps it to 404. */
+export class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFoundError';
+  }
+}
+
+/** Stand-in for an app whose files cannot be read: the error is in `issues` (code app-unreadable). */
+async function unreadable(d: CliDeps, id: string, e: unknown): Promise<AppView> {
+  const name = await loadApp(d.hubDir, id).then((a) => a.name, () => id);
+  return {
+    id, name, defaultLanguage: '', languages: [],
+    live: { fetchedAt: null, state: null },
+    repo: { listings: {}, images: {} },
+    diff: null,
+    issues: [{ level: 'error', code: 'app-unreadable', field: 'app', message: messageOf(e) }],
+    tracks: {},
+  };
+}
+
 export async function getDashboardData(d: CliDeps, o: { refresh?: boolean; appId?: string }): Promise<DashboardData> {
-  const ids = o.appId ? [o.appId] : await listApps(d.hubDir);
+  const all = await listApps(d.hubDir);
+  if (o.appId !== undefined && !all.includes(o.appId)) throw new NotFoundError(`Unknown app: ${o.appId}`);
   const apps: AppView[] = [];
-  for (const id of ids) apps.push(await buildApp(d, id, o.refresh ?? false));
+  for (const id of o.appId ? [o.appId] : all) {
+    try {
+      apps.push(await buildApp(d, id, o.refresh ?? false));
+    } catch (e) {
+      apps.push(await unreadable(d, id, e));
+    }
+  }
   return { generatedAt: d.now(), apps };
 }
