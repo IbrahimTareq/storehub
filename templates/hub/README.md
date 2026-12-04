@@ -121,4 +121,22 @@ npx storehub-cli@0.1.0 pull <app>       # live listing into the repo
 npx storehub-cli@0.1.0 rollout <app> next|halt|resume
 npx storehub-cli@0.1.0 screenshots <app> # phone screenshots; --draft-captions first
 npx storehub-cli@0.1.0 graphics <app>    # feature graphic and icon
+npx storehub-cli@0.1.0 ui                # local dashboard
 ```
+
+## Dashboard
+
+`npx storehub-cli@0.1.0 ui [--port 4848] [--no-open]` serves a dashboard of every app: its Play listing, images,
+captions, and what differs from the live store. Stop it with Ctrl+C.
+
+- **Local only.** It listens on 127.0.0.1, so nothing outside your machine can reach it, and write requests
+  need a token the page gets when it loads.
+- **Live cache and Refresh.** The live Play listing is read once and cached; the dashboard shows the cached copy and
+  its age. Press Refresh to fetch it again.
+- **Editing text.** The title, short description and full description can be edited per language. Saving writes the
+  hub files and runs the content checks; nothing is published.
+- **Create PR.** Commits your edits on a new branch and opens a pull request with `gh`. It refuses unless you are on
+  `main` and not behind `origin`, and unless the only changed files are listings, images and captions. It never
+  includes anything under `state/` or `releases/`. `gh` must be installed and signed in (`gh auth login`).
+- **Screenshot studio.** Opens the Goldie studio for an app (you give the release APK path); closing it saves your
+  changes back to the hub.

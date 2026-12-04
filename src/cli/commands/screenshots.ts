@@ -13,6 +13,7 @@ import {
   checkCaptions, draftCaptions, readCaptions, readScenes, writeCaptions, type CaptionFile, type Scenes,
 } from '../../visuals/captions.js';
 import { applyStudioDesign, buildGoldieConfig, collectGoldieOutputs } from '../../visuals/goldie.js';
+import type { CliDeps } from '../deps.js';
 import { CliRefusal, emit, formatIssue, type Ctx } from '../output.js';
 
 const GOLDIE = ['--yes', 'goldie@0.5'];
@@ -229,4 +230,16 @@ async function studio(o: {
     'Review the changes, then run storehub screenshots to render them.',
   ]);
   return 0;
+}
+
+/** Opens the Goldie studio for an app and applies what was saved when it closes. Logs to the CLI's stdout. */
+export async function runStudio(d: CliDeps, appId: string, o: { apk: string; appRepo?: string }): Promise<{ ok: boolean; message: string }> {
+  try {
+    const code = await screenshots({ d, json: false }, appId, { apk: o.apk, studio: true, ...(o.appRepo ? { appRepo: o.appRepo } : {}) });
+    return code === 0
+      ? { ok: true, message: 'Screenshot studio closed.' }
+      : { ok: false, message: 'Screenshot studio closed with errors.' };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) };
+  }
 }

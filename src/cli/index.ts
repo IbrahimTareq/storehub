@@ -15,6 +15,7 @@ import { pull } from './commands/pull.js';
 import { release } from './commands/release.js';
 import { rollout } from './commands/rollout.js';
 import { screenshots } from './commands/screenshots.js';
+import { ui } from './commands/ui.js';
 import { buildDeps, type CliDeps } from './deps.js';
 import { CliRefusal, printError, type Ctx } from './output.js';
 
@@ -67,6 +68,12 @@ export async function runCli(argv: string[], o: { cwd?: string; deps?: Partial<C
     .option('--draft-captions', 'draft the caption files with the model; no capture')
     .option('--studio', 'open the Goldie studio, then apply what you saved')
     .action(action((c, app: string, opts: { apk?: string; appRepo?: string; lang?: string; draftCaptions?: boolean; studio?: boolean }) => screenshots(c, app, opts)));
+  program.command('ui').description('open the local dashboard (127.0.0.1 only)')
+    .option('--port <n>', 'port to listen on', '4848').option('--no-open', 'do not open the browser')
+    .action(action((c, opts: { port: string; open: boolean }) => {
+      if (!/^\d+$/.test(opts.port) || Number(opts.port) > 65535) throw new CliRefusal(`--port must be 0-65535, got ${opts.port}.`);
+      return ui(c, { port: Number(opts.port), open: opts.open });
+    }));
   program.command('internal').description('record a build and attach tester notes (internal lane)')
     .requiredOption('--payload <json>', 'the build event').action(action((c, opts: { payload: string }) => internal(c, opts.payload)));
   program.command('release').description('open the release PR for a tested build')
