@@ -188,4 +188,15 @@ describe('captionIssuesForApp', () => {
     const missing = await captionIssuesForApp(await app('scenes:\n  - { id: home, flow: x, note: y }\n'), ['en']);
     expect(missing).toEqual([expect.objectContaining({ code: 'caption-missing', lang: 'en' })]);
   });
+  it('reports a malformed captions file as captions-invalid for that language, without throwing', async () => {
+    const dir = await app('scenes:\n  - { id: home, flow: x, note: y }\n');
+    await mkdir(join(dir, 'screenshots', 'captions'), { recursive: true });
+    await writeFile(join(dir, 'screenshots', 'captions', 'en.yml'), 'captions: [ {id: home, headline: \n');
+    await writeFile(join(dir, 'screenshots', 'captions', 'ar.yml'), 'captions:\n  - { id: home, headline: مرحبا }\n');
+    const issues = await captionIssuesForApp(dir, ['en', 'ar']);
+    expect(issues).toEqual([
+      expect.objectContaining({ level: 'error', code: 'captions-invalid', field: 'captions', lang: 'en' }),
+    ]);
+    expect(issues[0]!.message).toContain('screenshots/captions/en.yml');
+  });
 });

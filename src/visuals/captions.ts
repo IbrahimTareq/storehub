@@ -59,9 +59,24 @@ export async function captionIssuesForApp(appDir: string, languages: Lang[]): Pr
   if (!scenes.success) {
     return [{ level: 'error', code: 'scenes-invalid', field: 'scenes', message: `screenshots/scenes.yml is invalid: ${scenes.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}` }];
   }
+  // A malformed captions file is reported for its own language, so the rest of the app still checks
+  // (and the dashboard keeps showing the app instead of marking it unreadable).
   const byLang: Record<Lang, CaptionFile> = {};
-  for (const lang of languages) byLang[lang] = await readCaptions(appDir, lang);
-  return checkCaptions(scenes.data, byLang, languages);
+  const readable: Lang[] = [];
+  const unreadable: Issue[] = [];
+  for (const lang of languages) {
+    try {
+      byLang[lang] = await readCaptions(appDir, lang);
+      readable.push(lang);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message.split('\n')[0] : String(e);
+      unreadable.push({
+        level: 'error', code: 'captions-invalid', field: 'captions', lang,
+        message: `screenshots/captions/${lang}.yml is invalid: ${reason}`,
+      });
+    }
+  }
+  return [...unreadable, ...checkCaptions(scenes.data, byLang, readable)];
 }
 
 export async function readCaptions(appDir: string, lang: Lang): Promise<CaptionFile> {
