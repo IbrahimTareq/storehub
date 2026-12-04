@@ -6,6 +6,11 @@ import { PLAY_SPEC } from '../specs/play.js';
 import type { Issue, Lang, ReleaseNotes } from '../types.js';
 import type { TextModel } from './provider.js';
 
+/** Neutralise angle brackets so untrusted text cannot close a delimited prompt block. */
+export function escapeUntrusted(s: string): string {
+  return s.replace(/</g, '‹').replace(/>/g, '›');
+}
+
 export const NEUTRAL_NOTE = 'Bug fixes and improvements.';
 
 const Response = z.object({ notes: z.record(z.string(), z.string()) });
@@ -67,7 +72,7 @@ export async function draftNotes(o: {
   }
 
   const system = systemPrompt(o.audience, o.brand);
-  const commits = relevant.map((c) => `- ${c.message.split('\n')[0]!.replace(/</g, '‹').replace(/>/g, '›')}`);
+  const commits = relevant.map((c) => `- ${escapeUntrusted(c.message.split('\n')[0]!)}`);
   const run = async (errors?: Issue[]) => {
     const { notes: raw } = await o.model.generateJson({
       system,
