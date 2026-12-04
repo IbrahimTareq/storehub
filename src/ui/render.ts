@@ -148,9 +148,11 @@ export function renderAppPage(app: AppView, o: { csrf: string; accent: string; l
   const liveListing = app.live.state?.listings[lang];
   const repoListing = app.repo.listings[lang];
   const changed = new Set(app.diff?.listingChanges.filter((c) => c.lang === lang).map((c) => c.field));
-  const setUp = Object.keys(app.repo.images).length > 0 || app.live.state?.images !== undefined;
+  const setUp = app.imagesSetUp;
   const liveStatus = app.live.error
-    ? `<span class="err">Live data unavailable: ${e(app.live.error)}</span>`
+    ? app.live.fetchedAt
+      ? `<span class="err">Live data from ${e(app.live.fetchedAt)} (refresh failed: ${e(app.live.error)})</span>`
+      : `<span class="err">Live data unavailable: ${e(app.live.error)}</span>`
     : app.live.fetchedAt ? `<span class="note">Live data ${e(app.live.fetchedAt)}</span>` : '<span class="note">No live data yet</span>';
 
   const options = app.languages.map((l) => `<option value="${e(l)}"${l === lang ? ' selected' : ''}>${e(l)}</option>`).join('');
@@ -175,9 +177,9 @@ ${back}</header>`;
     const text = repoListing?.[field] ?? '';
     const len = countChars(text);
     const cls = ['field', changed.has(field) ? 'changed' : '', len > limit ? 'over' : ''].filter(Boolean).join(' ');
-    const liveText = liveListing ? `<div>${e(liveListing[field])}</div>` : '<span class="note">Not live yet</span>';
+    const liveText = liveListing ? `<div dir="auto">${e(liveListing[field])}</div>` : '<span class="note">Not live yet</span>';
     rows.push(`<div class="l">${label}</div><div>${liveText}</div>
-<div><textarea name="${field}" class="${cls}" rows="${n}" data-limit="${limit}">
+<div><textarea name="${field}" dir="auto" class="${cls}" rows="${n}" data-limit="${limit}">
 ${e(text)}</textarea><div><span class="count${len > limit ? ' over' : ''}" data-count-for="${field}">${len}/${limit}</span>${changed.has(field) ? ' <span class="note">changed</span>' : ''}</div></div>`);
   }
   for (const { type, label } of IMAGE_ROWS) {

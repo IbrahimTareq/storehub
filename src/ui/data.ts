@@ -22,6 +22,8 @@ export interface AppView {
   name: string;
   defaultLanguage: Lang;
   languages: Lang[];
+  /** False when the app has no graphics/play folder: images are not set up. */
+  imagesSetUp: boolean;
   /**
    * `state.images[*][*].url` are Play URLs: server-side only. Renderers must never emit them; the
    * browser gets live images through the `/live-image/...` proxy.
@@ -149,6 +151,7 @@ async function buildApp(d: CliDeps, appId: string, refresh: boolean): Promise<Ap
     name: app.name,
     defaultLanguage: play.defaultLanguage,
     languages: play.languages,
+    imagesSetUp,
     live: { fetchedAt: live.fetchedAt, ...(live.error !== undefined ? { error: live.error } : {}), state: live.state },
     repo: {
       listings,
@@ -193,7 +196,7 @@ export class NotFoundError extends Error {
 async function unreadable(d: CliDeps, id: string, e: unknown): Promise<AppView> {
   const name = await loadApp(d.hubDir, id).then((a) => a.name, () => id);
   return {
-    id, name, defaultLanguage: '', languages: [],
+    id, name, defaultLanguage: '', languages: [], imagesSetUp: false,
     live: { fetchedAt: null, state: null },
     repo: { listings: {}, images: {} },
     diff: null,

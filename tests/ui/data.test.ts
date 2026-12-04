@@ -100,6 +100,7 @@ describe('getDashboardData', () => {
     expect(app.live.state).toBeNull();
     expect(app.diff).toBeNull();
     expect(app.repo.listings['en-US']).toBeDefined();
+    expect(app.imagesSetUp).toBe(true);
     expect(app.repo.images['en-US']?.icon?.[0]?.file).toBe('apps/muazzin/graphics/play/en-US/icon.png');
   });
 
@@ -125,6 +126,7 @@ describe('getDashboardData', () => {
     const { rm } = await import('node:fs/promises');
     await rm(join(s.hubDir, 'apps/muazzin/graphics'), { recursive: true });
     const app = (await getDashboardData(s.deps, {})).apps[0]!;
+    expect(app.imagesSetUp).toBe(false);
     expect(app.repo.images).toEqual({});
     expect(app.issues.some((i) => i.code === 'images-not-set-up')).toBe(true);
     expect(app.live.state?.images).toBeUndefined();

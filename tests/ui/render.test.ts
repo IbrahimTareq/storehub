@@ -10,6 +10,7 @@ function view(over: Partial<AppView> = {}): AppView {
     name: 'Muazzin',
     defaultLanguage: 'en-US',
     languages: ['en-US', 'ar'],
+    imagesSetUp: true,
     live: {
       fetchedAt: '2026-12-02T10:00:00.000Z',
       state: {
@@ -49,7 +50,7 @@ describe('renderAppPage', () => {
     const html = renderAppPage(v, o);
     expect(html).not.toContain('<script>alert(1)');
     const esc = '&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot;';
-    expect(html).toMatch(new RegExp(`<div>${esc.replace(/[()]/g, '\\$&')}</div>`)); // live cell
+    expect(html).toMatch(new RegExp(`<div dir="auto">${esc.replace(/[()]/g, '\\$&')}</div>`)); // live cell
     expect(html).toMatch(new RegExp(`<textarea name="title"[^>]*>\\n${esc.replace(/[()]/g, '\\$&')}</textarea>`)); // proposed
   });
 
@@ -98,8 +99,7 @@ describe('renderAppPage', () => {
   });
 
   it('says images are not set up when there are none', () => {
-    const v = view({ repo: { listings: view().repo.listings, images: {} } });
-    delete v.live.state!.images;
+    const v = view({ imagesSetUp: false, repo: { listings: view().repo.listings, images: {} } });
     expect(renderAppPage(v, o)).toContain('Images not set up yet');
   });
 
@@ -112,11 +112,47 @@ describe('renderAppPage', () => {
 
   it('shows only the error for an unreadable app', () => {
     const html = renderAppPage(
-      view({ defaultLanguage: '', languages: [], live: { fetchedAt: null, state: null }, repo: { listings: {}, images: {} }, diff: null, issues: [{ level: 'error', code: 'app-unreadable', field: 'app', message: 'bad <yaml>' }] }),
+      view({ defaultLanguage: '', languages: [], imagesSetUp: false, live: { fetchedAt: null, state: null }, repo: { listings: {}, images: {} }, diff: null, issues: [{ level: 'error', code: 'app-unreadable', field: 'app', message: 'bad <yaml>' }] }),
       o,
     );
     expect(html).toContain('bad &lt;yaml&gt;');
     expect(html).not.toContain('<textarea');
+  });
+});
+
+describe('render details', () => {
+  it('sets dir=auto on textareas and text cells', () => {
+    const html = renderAppPage(view(), o);
+    expect(html).toMatch(/<textarea name="title" dir="auto"/);
+    expect(html).toContain('<div dir="auto">Live title</div>');
+  });
+
+  it('shows both the old fetch time and the refresh error', () => {
+    const v = view();
+    v.live.error = 'quota <hit>';
+    expect(renderAppPage(v, o)).toContain('Live data from 2026-12-02T10:00:00.000Z (refresh failed: quota &lt;hit&gt;)');
+  });
+
+  it('encodes hostile id, lang and image path in hrefs and srcs', () => {
+    const id = 'a"b c?d/e';
+    const lang = 'x"y z?/';
+    const v = view({
+      id,
+      languages: [lang],
+      defaultLanguage: lang,
+      live: { fetchedAt: 'now', state: { details: { defaultLanguage: lang }, listings: {}, tracks: {}, images: { [lang]: { icon: [{ id: 'i', sha256: 's', url: 'https://p/x' }] } } } },
+      repo: { listings: { [lang]: { title: 't', shortDescription: 's', fullDescription: 'f' } }, images: { [lang]: { icon: [{ file: 'apps/a b/graphics/p"q?/icon.png', sha256: 'z' }] } } },
+      diff: null,
+    });
+    const html = renderAppPage(v, { ...o, lang });
+    const ei = encodeURIComponent(id);
+    const el = encodeURIComponent(lang);
+    expect(html).toContain(`action="/apps/${ei}"`);
+    expect(html).toContain(`src="/live-image/${ei}/${el}/icon/0"`);
+    expect(html).toContain('src="/files/apps/a%20b/graphics/p%22q%3F/icon.png"');
+    expect(html).toContain(`href="/apps/${ei}?lang=${el}&amp;refresh=1"`);
+    const apps = renderAppsPage({ generatedAt: 'n', apps: [v] }, { csrf: 't', accent: '#2563EB' });
+    expect(apps).toContain(`href="/apps/${ei}"`);
   });
 });
 
