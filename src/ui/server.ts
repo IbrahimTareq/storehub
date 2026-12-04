@@ -4,7 +4,7 @@ import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/prom
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { loadBrandKit } from '../brand/kit.js';
+import { loadBrandTokens } from '../brand/kit.js';
 import type { CliDeps } from '../cli/deps.js';
 import { listApps, loadApp } from '../config/load.js';
 import { isGoogleImageUrl } from '../play/client.js';
@@ -132,7 +132,7 @@ export async function createUiServer(
   async function accent(appId?: string): Promise<string> {
     try {
       const appDir = appId ? join(hubDir, 'apps', appId) : join(hubDir, 'brand');
-      return (await loadBrandKit(hubDir, appDir)).tokens.colors.accent;
+      return (await loadBrandTokens(hubDir, appDir)).colors.accent;
     } catch {
       return ''; // render falls back to its default accent
     }

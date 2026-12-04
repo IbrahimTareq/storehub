@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -40,6 +40,8 @@ async function setup(o: { captions?: string | null; handler?: Handler } = {}) {
   });
   await cp(join(TEMPLATES, 'tokens.yml'), join(h.hubDir, 'brand/tokens.yml'));
   await cp(join(TEMPLATES, 'templates'), join(h.hubDir, 'brand/templates'), { recursive: true });
+  await mkdir(join(h.hubDir, 'brand/fonts'), { recursive: true });
+  for (const f of ['Inter-Bold.ttf', 'Inter-Regular.ttf']) await writeFile(join(h.hubDir, 'brand/fonts', f), 'font');
   const appDir = join(h.hubDir, 'apps/muazzin');
   await mkdir(join(appDir, 'screenshots/captions'), { recursive: true });
   await writeFile(join(appDir, 'screenshots/scenes.yml'), SCENES);
@@ -97,6 +99,15 @@ describe('storehub screenshots', () => {
     const r = await h.run('screenshots', 'muazzin', '--app-repo', repo, '--apk', apk);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('aapt');
+  });
+
+  it('refuses (exit 1) before running Goldie when a font file named in tokens.yml is missing', async () => {
+    const { h, repo, apk, calls } = await setup({ handler: fakeGoldie });
+    await rm(join(h.hubDir, 'brand/fonts/Inter-Bold.ttf'));
+    const r = await h.run('screenshots', 'muazzin', '--app-repo', repo, '--apk', apk);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('Font file not found: fonts/Inter-Bold.ttf. Add it to brand/fonts/.');
+    expect(calls.some((c) => c.cmd === 'npx')).toBe(false);
   });
 
   it('refuses on caption errors before running Goldie, listing every issue', async () => {

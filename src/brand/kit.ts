@@ -66,11 +66,17 @@ function merge(base: Obj, over: Obj | undefined): Obj {
   return out;
 }
 
-export async function loadBrandKit(hubDir: string, appDir: string): Promise<BrandKit> {
+/** The hub's brand tokens merged with the app's override. Needs no font files or templates. */
+export async function loadBrandTokens(hubDir: string, appDir: string): Promise<BrandTokens> {
   const brandDir = resolve(hubDir, 'brand');
   const hubTokens = await readYaml(join(brandDir, 'tokens.yml'));
   if (!hubTokens) throw new Error(`Brand tokens not found: ${join(brandDir, 'tokens.yml')}`);
-  const tokens = BrandTokens.parse(merge(hubTokens, await readYaml(join(appDir, 'tokens.override.yml'))));
+  return BrandTokens.parse(merge(hubTokens, await readYaml(join(appDir, 'tokens.override.yml'))));
+}
+
+export async function loadBrandKit(hubDir: string, appDir: string): Promise<BrandKit> {
+  const brandDir = resolve(hubDir, 'brand');
+  const tokens = await loadBrandTokens(hubDir, appDir);
   const goldie = GoldieTheme.parse(
     merge((await readYaml(join(brandDir, 'goldie.yml'))) ?? {}, await readYaml(join(appDir, 'goldie.override.yml'))),
   );
@@ -79,9 +85,13 @@ export async function loadBrandKit(hubDir: string, appDir: string): Promise<Bran
     Object.entries(tokens.fonts[role].files).map(([weight, rel]) => ({
       family: tokens.fonts[role].family,
       weight,
+      rel: rel!,
       path: resolve(brandDir, rel!),
     })),
   );
+  for (const f of fontFiles) {
+    if (!(await exists(f.path))) throw new Error(`Font file not found: ${f.rel}. Add it to brand/fonts/.`);
+  }
 
   const appTemplate = resolve(appDir, 'graphics/feature-graphic.html');
   const hubTemplate = join(brandDir, 'templates/feature-graphic.html');
@@ -91,7 +101,7 @@ export async function loadBrandKit(hubDir: string, appDir: string): Promise<Bran
   return {
     tokens,
     goldie,
-    fontFiles,
+    fontFiles: fontFiles.map(({ family, weight, path }) => ({ family, weight, path })),
     ...(tokens.logo ? { logoPath: resolve(brandDir, tokens.logo) } : {}),
     featureTemplatePath,
   };

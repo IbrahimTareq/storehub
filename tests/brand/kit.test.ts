@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parse } from 'yaml';
-import { BrandTokens, enabledImageTypes, loadBrandKit } from '../../src/brand/kit.js';
+import { BrandTokens, enabledImageTypes, loadBrandKit, loadBrandTokens } from '../../src/brand/kit.js';
 import { AppConfig } from '../../src/config/schema.js';
 
 const tokensYml = `colors:
@@ -25,6 +25,8 @@ async function setup(opts: { goldie?: string; appTokens?: string; appTemplate?: 
   await mkdir(join(app, 'graphics'), { recursive: true });
   await writeFile(join(hub, 'brand/tokens.yml'), tokensYml);
   await writeFile(join(hub, 'brand/templates/feature-graphic.html'), '<html></html>');
+  await mkdir(join(hub, 'brand/fonts'), { recursive: true });
+  for (const f of ['Inter-Bold.ttf', 'Inter-Regular.ttf', 'Lora.ttf']) await writeFile(join(hub, 'brand/fonts', f), 'font');
   if (opts.goldie) await writeFile(join(hub, 'brand/goldie.yml'), opts.goldie);
   if (opts.appTokens) await writeFile(join(app, 'tokens.override.yml'), opts.appTokens);
   if (opts.appTemplate) await writeFile(join(app, 'graphics/feature-graphic.html'), '<html>app</html>');
@@ -58,6 +60,17 @@ describe('loadBrandKit', () => {
     const { hub, app } = await setup();
     await (await import('node:fs/promises')).rm(join(hub, 'brand/templates/feature-graphic.html'));
     await expect(loadBrandKit(hub, app)).rejects.toThrow(/Feature graphic template not found: /);
+  });
+  it('throws with the brand-relative path when a referenced font file is missing', async () => {
+    const { hub, app } = await setup();
+    await (await import('node:fs/promises')).rm(join(hub, 'brand/fonts/Inter-Regular.ttf'));
+    await expect(loadBrandKit(hub, app)).rejects.toThrow('Font file not found: fonts/Inter-Regular.ttf. Add it to brand/fonts/.');
+  });
+  it('loadBrandTokens reads merged tokens without needing font files or a template', async () => {
+    const { hub, app } = await setup({ appTokens: "colors:\n  accent: '#123456'\n" });
+    await (await import('node:fs/promises')).rm(join(hub, 'brand/fonts'), { recursive: true });
+    await (await import('node:fs/promises')).rm(join(hub, 'brand/templates'), { recursive: true });
+    expect((await loadBrandTokens(hub, app)).colors.accent).toBe('#123456');
   });
   it('gives an empty goldie theme when goldie.yml is missing, and merges overrides and unknown keys', async () => {
     const a = await setup();

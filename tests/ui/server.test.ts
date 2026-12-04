@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readdir, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -127,6 +127,14 @@ describe('createUiServer', () => {
     const cached = await readdir(join(cache, 'live'));
     expect(cached).toEqual(['muazzin.json']);
     expect((await fetch(`${origin}/apps/muazzin?refresh=1`)).status).toBe(200);
+  });
+
+  it('uses the brand accent even when the font files are missing', async () => {
+    const { origin, hubDir } = await start();
+    await mkdir(join(hubDir, 'brand'), { recursive: true });
+    await writeFile(join(hubDir, 'brand/tokens.yml'), "colors: { primary: '#111111', background: '#FFFFFF', text: '#111111', accent: '#AB12CD' }\nfonts:\n  heading: { family: Inter, files: { '700': fonts/Nope.ttf } }\n  body: { family: Inter, files: { '400': fonts/Nope.ttf } }\n");
+    expect(await (await fetch(`${origin}/apps/muazzin`)).text()).toContain('--accent:#AB12CD');
+    expect(await (await fetch(`${origin}/`)).text()).toContain('--accent:#AB12CD');
   });
 
   it('an unknown app gives a 404 page with the id escaped', async () => {
