@@ -98,4 +98,25 @@ describe('storehub graphics', () => {
     expect(j.issues).toEqual([]);
     expect(r1.code).toBe(0);
   });
+
+  it('exits 1 on an image check error and does not report missing screenshots', async () => {
+    const { h, repo, appDir } = await setup();
+    await mkdir(join(appDir, 'graphics/play/en-US'), { recursive: true });
+    // A wrong-size feature graphic is left on disk because the copy has no en-US headline to replace it.
+    await writeFile(join(appDir, 'graphics/play/en-US/featureGraphic.png'), await makePng(10, 10));
+    await writeFile(join(appDir, 'graphics/feature-graphic.yml'), 'headline:\n  fr: Bonjour\n');
+    const r = await h.run('graphics', 'muazzin', '--app-repo', repo, '--json');
+    const j = JSON.parse(r.stdout) as { issues: { code: string; field: string }[] };
+    expect(r.code).toBe(1);
+    expect(j.issues.map((i) => i.code)).toContain('image-size');
+    expect(j.issues.some((i) => i.field.endsWith('phoneScreenshots'))).toBe(false);
+  });
+
+  it('refuses an unparseable app.json with the path and reason', async () => {
+    const { h, repo } = await setup();
+    await writeFile(join(repo, 'app.json'), '{ nope');
+    const r = await h.run('graphics', 'muazzin', '--app-repo', repo);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(`Could not read ${join(repo, 'app.json')}: `);
+  });
 });

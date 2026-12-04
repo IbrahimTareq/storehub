@@ -34,7 +34,7 @@ async function iconSource(repo: string): Promise<string> {
     icon = (JSON.parse(await readFile(join(repo, 'app.json'), 'utf8')) as { expo?: { icon?: unknown } }).expo?.icon;
   } catch (e) {
     if (missing(e)) throw new CliRefusal(`No app.json in ${repo}.`);
-    throw e;
+    throw new CliRefusal(`Could not read ${join(repo, 'app.json')}: ${e instanceof Error ? e.message : String(e)}`);
   }
   if (typeof icon !== 'string' || !icon) throw new CliRefusal(`${join(repo, 'app.json')} has no expo.icon.`);
   return resolve(repo, icon);

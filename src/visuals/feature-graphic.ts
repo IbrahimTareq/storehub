@@ -1,7 +1,9 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, extname } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
+import type { Page } from 'playwright';
 import { z } from 'zod';
 import type { BrandKit } from '../brand/kit.js';
 import type { Lang } from '../types.js';
@@ -25,12 +27,16 @@ const FONT_FORMATS: Record<string, string> = { '.ttf': 'truetype', '.otf': 'open
 const escapeHtml = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+/** For a CSS string in single or double quotes; `<` is escaped so a family can't close the <style>. */
+const cssEscape = (s: string) =>
+  s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/'/g, "\\'").replace(/\r?\n/g, '\\a ').replace(/</g, '\\3c ');
+
 function fontFaces(kit: BrandKit): string {
   return kit.fontFiles
     .map((f) => {
       const format = FONT_FORMATS[extname(f.path).toLowerCase()];
       const src = `url("${pathToFileURL(f.path).href}")${format ? ` format("${format}")` : ''}`;
-      return `@font-face { font-family: "${f.family}"; font-weight: ${f.weight}; src: ${src}; }`;
+      return `@font-face { font-family: "${cssEscape(f.family)}"; font-weight: ${f.weight}; src: ${src}; }`;
     })
     .join('\n');
 }
@@ -50,8 +56,8 @@ export function fillFeatureTemplate(
     'colors.background': tokens.colors.background,
     'colors.text': tokens.colors.text,
     'colors.accent': tokens.colors.accent,
-    'fonts.heading': escapeHtml(tokens.fonts.heading.family),
-    'fonts.body': escapeHtml(tokens.fonts.body.family),
+    'fonts.heading': cssEscape(tokens.fonts.heading.family),
+    'fonts.body': cssEscape(tokens.fonts.body.family),
     headline: escapeHtml(o.headline),
     subhead: escapeHtml(o.subhead ?? ''),
     logo: o.kit.logoPath ? pathToFileURL(o.kit.logoPath).href : '',
@@ -65,8 +71,12 @@ export function fillFeatureTemplate(
   });
 }
 
-/** Renders with Playwright's Chromium. Playwright is loaded here only, never at import. */
-export async function defaultRenderHtml(html: string): Promise<Buffer> {
+/**
+ * Renders with Playwright's Chromium. Playwright is loaded here only, never at import. The HTML goes
+ * through a temp file because `setContent` pages may not load file:// fonts or images.
+ * `inspect` runs against the page just before the screenshot.
+ */
+export async function defaultRenderHtml(html: string, inspect?: (page: Page) => Promise<void>): Promise<Buffer> {
   const { chromium } = await import('playwright');
   let browser;
   try {
@@ -77,13 +87,18 @@ export async function defaultRenderHtml(html: string): Promise<Buffer> {
     }
     throw e;
   }
+  const dir = await mkdtemp(join(tmpdir(), 'storehub-fg-'));
   try {
+    const file = join(dir, 'feature-graphic.html');
+    await writeFile(file, html);
     const page = await browser.newPage({ viewport: { width: 1024, height: 500 } });
-    await page.setContent(html, { waitUntil: 'load' });
+    await page.goto(pathToFileURL(file).href, { waitUntil: 'load' });
     await page.evaluate(() => document.fonts.ready);
+    await inspect?.(page);
     return await page.screenshot({ type: 'png' });
   } finally {
     await browser.close();
+    await rm(dir, { recursive: true, force: true });
   }
 }
 

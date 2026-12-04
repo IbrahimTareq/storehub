@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -77,6 +77,30 @@ describe('fillFeatureTemplate', () => {
   });
 });
 
+describe('font family escaping', () => {
+  const withFamily = (family: string) => {
+    const k = kit();
+    k.tokens.fonts.body.family = family;
+    k.fontFiles = [{ family, weight: '400', path: '/f.ttf' }];
+    return fillFeatureTemplate(TEMPLATE, { kit: k, lang: 'en', headline: 'x' });
+  };
+
+  it('cannot break out of the style element or the string', () => {
+    const html = withFamily('Evil"</style><script>x</script>');
+    expect(html).not.toContain('<script>');
+    expect(html.match(/<\/style>/g)).toHaveLength(1);
+    const escaped = 'Evil\\"\\3c /style>\\3c script>x\\3c /script>';
+    expect(html).toContain(`font-family: "${escaped}"`);
+    expect(html).toContain(`font-family:'${escaped}'`);
+  });
+
+  it("keeps declaration and usage identical for O'Neil", () => {
+    const html = withFamily("O'Neil");
+    expect(html).toContain(`font-family: "O\\'Neil"`);
+    expect(html).toContain(`font-family:'O\\'Neil'`);
+  });
+});
+
 describe('FeatureCopy', () => {
   it('accepts per-language headlines and optional subheads', () => {
     expect(FeatureCopy.parse({ headline: { 'en-US': 'A' }, subhead: { 'en-US': 'B' } }).headline['en-US']).toBe('A');
@@ -94,12 +118,40 @@ describe('renderFeatureGraphic', () => {
 });
 
 describe.skipIf(!process.env.STOREHUB_E2E)('real browser', () => {
-  it('renders the default template at 1024x500', async () => {
+  it('renders 1024x500 with no alpha, loads the logo and the custom font', async () => {
     const tpl = await readFile(join(import.meta.dirname, '../../templates/hub/brand/templates/feature-graphic.html'), 'utf8');
-    const html = fillFeatureTemplate(tpl, { kit: kit({ logo: false }), lang: 'en-US', headline: 'Hello', subhead: 'World' });
-    const out = join(await mkdtemp(join(tmpdir(), 'fg-e2e-')), 'f.png');
-    await renderFeatureGraphic(html, out, { background: '#FAFAFA', render: defaultRenderHtml });
+    const dir = await mkdtemp(join(tmpdir(), 'fg-e2e-'));
+    const logo = join(dir, 'logo.png');
+    await writeFile(logo, await sharp({ create: { width: 200, height: 200, channels: 3, background: { r: 255, g: 0, b: 0 } } }).png().toBuffer());
+    const font = join(dir, 'f.ttf');
+    await copyFile('/System/Library/Fonts/Supplemental/Andale Mono.ttf', font);
+    const base = kit();
+    const k: BrandKit = {
+      ...base,
+      tokens: { ...base.tokens, fonts: { heading: { family: 'StorehubTestFont', files: { '700': 'f.ttf' } }, body: { family: 'StorehubTestFont', files: { '400': 'f.ttf' } } } },
+      fontFiles: [
+        { family: 'StorehubTestFont', weight: '700', path: font },
+        { family: 'StorehubTestFont', weight: '400', path: font },
+      ],
+      logoPath: logo,
+    };
+    const html = fillFeatureTemplate(tpl, { kit: k, lang: 'en-US', headline: 'Hello', subhead: 'World' });
+    let fontLoaded = false;
+    const out = join(dir, 'f.png');
+    await renderFeatureGraphic(html, out, {
+      background: '#FAFAFA',
+      render: (h) =>
+        defaultRenderHtml(h, async (page) => {
+          fontLoaded = await page.evaluate(() =>
+            [...document.fonts].some((f) => f.family.includes('StorehubTestFont') && f.status === 'loaded'),
+          );
+        }),
+    });
     const meta = await sharp(out).metadata();
     expect([meta.width, meta.height, meta.hasAlpha]).toEqual([1024, 500, false]);
+    expect(fontLoaded).toBe(true);
+    const { data, info } = await sharp(out).raw().toBuffer({ resolveWithObject: true });
+    const at = (x: number, y: number) => [...data.subarray((y * info.width + x) * info.channels, (y * info.width + x) * info.channels + 3)];
+    expect(at(860, 250)).toEqual([255, 0, 0]);
   });
 });
