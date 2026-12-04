@@ -1,4 +1,5 @@
-import { cp, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import sharp from 'sharp';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readLedger, readRelease, writeLedger, writeRelease } from '../../src/config/load.js';
@@ -37,6 +38,30 @@ describe('storehub check', () => {
     const j = JSON.parse(r.stdout) as { ok: boolean; apps: { app: string; issues: { code: string }[] }[] };
     expect(j.ok).toBe(false);
     expect(j.apps[0]!.issues.map((i) => i.code)).toContain('too-long');
+  });
+
+  it('exits 1 and names image-alpha when the feature graphic has an alpha channel', async () => {
+    const h = await cliHarness();
+    const set = await validImages();
+    set.featureGraphic = [await sharp(set.featureGraphic[0]!).ensureAlpha().png().toBuffer()];
+    await writeImages(join(h.hubDir, 'apps', 'muazzin'), 'en-US', set);
+    const r = await h.run('check');
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain('image-alpha');
+  });
+
+  it('exits 0 with only the images-not-set-up warning on a text-only hub, and errors on a captionless scene', async () => {
+    const h = await cliHarness();
+    const dir = join(h.hubDir, 'apps', 'muazzin', 'screenshots');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'scenes.yml'), 'scenes: []\n');
+    const ok = await h.run('check');
+    expect(ok.code).toBe(0);
+    expect(ok.stdout).toContain('images-not-set-up');
+    await writeFile(join(dir, 'scenes.yml'), 'scenes:\n  - { id: home, flow: home.yml, note: Home }\n');
+    const bad = await h.run('check');
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('caption-missing');
   });
 
   it("checks the pending release's notes", async () => {

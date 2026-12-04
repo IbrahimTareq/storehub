@@ -1,7 +1,7 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { loadApp } from '../../src/config/load.js';
 import { createPlayClient } from '../../src/play/client.js';
@@ -30,6 +30,54 @@ async function setup(runner?: (c: RunCall) => Partial<RunResult> | undefined) {
 }
 
 type Jobs = Record<string, Record<string, unknown>>;
+
+let cfgDir: string;
+const savedCfg = process.env.STOREHUB_CONFIG_DIR;
+beforeEach(async () => {
+  cfgDir = await mkdtemp(join(tmpdir(), 'storehub-cfg-'));
+  process.env.STOREHUB_CONFIG_DIR = cfgDir;
+});
+afterEach(() => {
+  if (savedCfg === undefined) delete process.env.STOREHUB_CONFIG_DIR;
+  else process.env.STOREHUB_CONFIG_DIR = savedCfg;
+});
+
+describe('storehub add: visuals', () => {
+  it('writes visuals defaults, the three stub files and records the app repo path', async () => {
+    const { h, hubDir, appDir } = await setup();
+    expect((await h.run('add', appDir, '--repo', 'bisicos/muazzin')).code).toBe(0);
+    const appYml = parse(await readFile(join(hubDir, 'apps/muazzin/app.yml'), 'utf8')) as { visuals: unknown };
+    expect(appYml.visuals).toEqual({
+      play: { screenshots: { device: 'pixel-10-pro', previewVideo: false }, featureGraphic: { enabled: true }, icon: { source: 'app' } },
+    });
+    const dir = join(hubDir, 'apps/muazzin');
+    expect(parse(await readFile(join(dir, 'screenshots/scenes.yml'), 'utf8'))).toEqual({ scenes: [] });
+    expect(parse(await readFile(join(dir, 'screenshots/captions/en-US.yml'), 'utf8'))).toEqual({ captions: [] });
+    expect(parse(await readFile(join(dir, 'graphics/feature-graphic.yml'), 'utf8'))).toEqual({ headline: { 'en-US': 'Muazzin' } });
+    expect(parse(await readFile(join(cfgDir, 'paths.yml'), 'utf8'))).toEqual({ apps: { muazzin: appDir } });
+  });
+
+  it('on resume keeps edited visuals files and fills in missing ones', async () => {
+    const { h, hubDir, appDir } = await setup();
+    expect((await h.run('add', appDir, '--repo', 'bisicos/muazzin')).code).toBe(0);
+    const dir = join(hubDir, 'apps/muazzin');
+    await writeFile(join(dir, 'screenshots/scenes.yml'), 'scenes:\n  - { id: home, flow: home.yml, note: Home }\n');
+    await writeFile(join(dir, 'graphics/feature-graphic.yml'), 'headline:\n  en-US: Edited\n');
+    await rm(join(dir, 'screenshots/captions'), { recursive: true });
+    expect((await h.run('add', appDir, '--repo', 'bisicos/muazzin')).code).toBe(0);
+    expect(await readFile(join(dir, 'screenshots/scenes.yml'), 'utf8')).toContain('id: home');
+    expect(await readFile(join(dir, 'graphics/feature-graphic.yml'), 'utf8')).toContain('Edited');
+    expect(parse(await readFile(join(dir, 'screenshots/captions/en-US.yml'), 'utf8'))).toEqual({ captions: [] });
+  });
+
+  it('keeps other apps in paths.yml', async () => {
+    await mkdir(cfgDir, { recursive: true });
+    await writeFile(join(cfgDir, 'paths.yml'), 'apps:\n  other: /x\n');
+    const { h, appDir } = await setup();
+    expect((await h.run('add', appDir, '--repo', 'bisicos/muazzin')).code).toBe(0);
+    expect(parse(await readFile(join(cfgDir, 'paths.yml'), 'utf8'))).toEqual({ apps: { other: '/x', muazzin: appDir } });
+  });
+});
 
 describe('storehub add', () => {
   it('writes app.yml and the live listings, inserts the notify job and opens a PR on a branch', async () => {

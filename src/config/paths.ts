@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { z } from 'zod';
 
 const PathsFile = z.object({ apps: z.record(z.string(), z.string()).default({}) });
@@ -22,4 +22,17 @@ export async function resolveAppRepo(appId: string, flag?: string): Promise<stri
     throw new Error(`No local path for ${appId}. Pass --app-repo <path> or add it to ~/.config/storehub/paths.yml.`);
   }
   return found;
+}
+
+/** Remembers where an app is checked out, keeping the other apps in `paths.yml`. */
+export async function recordAppRepo(appId: string, absPath: string): Promise<void> {
+  const file = join(configDir(), 'paths.yml');
+  let apps: Record<string, string> = {};
+  try {
+    apps = PathsFile.parse(parse(await readFile(file, 'utf8')) ?? {}).apps;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  await mkdir(configDir(), { recursive: true });
+  await writeFile(file, stringify({ apps: { ...apps, [appId]: absPath } }));
 }

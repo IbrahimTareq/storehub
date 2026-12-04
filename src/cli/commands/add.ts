@@ -1,7 +1,8 @@
 import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { stringify } from 'yaml';
 import { loadApp, loadHub, safeSegment } from '../../config/load.js';
+import { recordAppRepo } from '../../config/paths.js';
 import { AppConfig } from '../../config/schema.js';
 import { writePlayListings } from '../../content/listing.js';
 import { detectExpoApp } from '../../detect/expo.js';
@@ -139,6 +140,21 @@ async function writeHubEntry(d: CliDeps, appDir: string, base: { id: string; nam
   return languages;
 }
 
+/** Creates the visuals stubs that are missing; an existing file (possibly edited) is never overwritten. */
+async function writeVisualsStubs(appDir: string, app: { name: string; defaultLanguage: string }): Promise<void> {
+  const stubs: [string, unknown][] = [
+    ['screenshots/scenes.yml', { scenes: [] }],
+    [`screenshots/captions/${app.defaultLanguage}.yml`, { captions: [] }],
+    ['graphics/feature-graphic.yml', { headline: { [app.defaultLanguage]: app.name } }],
+  ];
+  for (const [rel, content] of stubs) {
+    const path = join(appDir, rel);
+    if (await exists(path)) continue;
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, stringify(content));
+  }
+}
+
 export async function add(ctx: Ctx, appRepoPath: string, o: { repo?: string; key?: string }): Promise<number> {
   const { d } = ctx;
   const appPath = resolve(d.hubDir, appRepoPath);
@@ -160,9 +176,12 @@ export async function add(ctx: Ctx, appRepoPath: string, o: { repo?: string; key
     }
     languages = existing.stores.play.languages;
     resumed = true;
+    await writeVisualsStubs(appDir, { name: existing.name, defaultLanguage: existing.stores.play.defaultLanguage });
   } else {
     languages = await writeHubEntry(d, appDir, { id, name: expo.name, repo, easOwner: expo.owner, packageName: expo.androidPackage }, o.key);
+    await writeVisualsStubs(appDir, { name: expo.name, defaultLanguage: (await loadApp(d.hubDir, id)).stores.play.defaultLanguage });
   }
+  await recordAppRepo(id, appPath);
 
   const notify = await addNotifyJob(ctx, appPath, repo, id, hub.hubRepo);
   emit(ctx, { app: id, packageName: expo.androidPackage, languages, resumed, appYml: `apps/${id}/app.yml`, notify }, [

@@ -10,6 +10,9 @@ This private repo holds the store listings, release notes and release state for 
 - `apps/<id>/app.yml`: one app's repo, package name, languages and rollout steps
 - `apps/<id>/listing/play/<lang>/`: `title.txt`, `short_description.txt`, `full_description.txt`
 - `apps/<id>/notes/<version>/<lang>.txt`: production release notes
+- `brand/tokens.yml`, `brand/goldie.yml`, `brand/templates/`, `brand/fonts/`: the look of store graphics and screenshots
+- `apps/<id>/screenshots/`: `scenes.yml` and `captions/<lang>.yml` for phone screenshots
+- `apps/<id>/graphics/`: `feature-graphic.yml` (copy) and `play/<lang>/` (the images that get published)
 - `apps/<id>/state/` and `apps/<id>/releases/`: maintained by the bot; don't edit by hand
 
 ## Adding an app
@@ -21,6 +24,57 @@ npx storehub-cli@0.1.0 connect play --app <id> --key <service-account.json> --se
 
 `add` uses the key only for a read-only pull and never stores it. `connect` checks every permission, then stores
 the key in your keychain and sets the hub secret. Keep the key file outside this repo.
+
+## Store visuals
+
+Store images are only published once `apps/<id>/graphics/play/` exists. Until then `check` warns
+(`images-not-set-up`) and Play's images are left as they are. Once it exists, the default language needs every
+enabled image type: phone screenshots, the feature graphic and the icon.
+
+One-time setup on your machine:
+
+```sh
+avdmanager create avd -n storehub-pixel -k "system-images;android-35;google_apis;arm64-v8a" -d pixel_9_pro
+npx playwright install chromium
+```
+
+Use a Pixel 10 Pro profile instead of `pixel_9_pro` if your SDK has one. Add the font files named in
+`brand/tokens.yml` to `brand/fonts/`.
+
+You also need a release APK (a debug build does not work). Either build it locally:
+
+```sh
+eas build --local -p android --profile preview
+```
+
+or download the latest preview build from EAS.
+
+### Screenshots
+
+1. List the scenes to capture in `apps/<id>/screenshots/scenes.yml` (an id, a Maestro flow and a note each).
+2. Draft the captions: `npx storehub-cli@0.1.0 screenshots <app> --draft-captions`. Review them and set
+   `locked: true` on the ones you want kept; locked captions are never overwritten.
+3. Capture: `npx storehub-cli@0.1.0 screenshots <app> --apk <release.apk>`. This runs Goldie and writes the
+   images to `apps/<id>/graphics/play/<lang>/phoneScreenshots/`.
+4. To adjust the layout by eye, add `--studio` (the Goldie studio); what you save is applied back into the hub.
+
+Commit the result in a PR. `check` fails a scene that has no caption once `scenes.yml` lists scenes.
+
+### Feature graphic and icon
+
+Write the headline (and optional subhead) per language in `apps/<id>/graphics/feature-graphic.yml`, then run:
+
+```sh
+npx storehub-cli@0.1.0 graphics <app>
+```
+
+It renders the 1024x500 feature graphic from `brand/templates/feature-graphic.html` and makes the 512x512 icon
+from the app's `expo.icon`. Run it with `--app-repo <path>` if the app's checkout is not the one `add` recorded.
+
+### Posting the preview video
+
+The preview video goes to YouTube, not to storehub. Upload it there and paste the link into the Play Console
+listing by hand.
 
 ## Secrets
 
@@ -65,4 +119,6 @@ npx storehub-cli@0.1.0 check            # content checks, no store access
 npx storehub-cli@0.1.0 diff <app>       # repo vs live listing
 npx storehub-cli@0.1.0 pull <app>       # live listing into the repo
 npx storehub-cli@0.1.0 rollout <app> next|halt|resume
+npx storehub-cli@0.1.0 screenshots <app> # phone screenshots; --draft-captions first
+npx storehub-cli@0.1.0 graphics <app>    # feature graphic and icon
 ```

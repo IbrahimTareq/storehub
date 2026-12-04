@@ -1,4 +1,4 @@
-import { access, cp, readFile, rename, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { mustRun } from '../run.js';
 import { CliRefusal, emit, type Ctx } from '../output.js';
@@ -32,6 +32,8 @@ export async function init(ctx: Ctx, dir: string, o: { repo?: string }): Promise
   const hubRepo = o.repo ?? 'OWNER/store-hub';
   const ymlPath = join(target, 'storehub.yml');
   await writeFile(ymlPath, (await readFile(ymlPath, 'utf8')).replace('OWNER/store-hub', hubRepo));
+  await mkdir(join(target, 'brand', 'fonts'), { recursive: true });
+  await writeFile(join(target, 'brand', 'fonts', 'README.md'), 'Add the font files named in tokens.yml here.\n');
   await writeFile(join(target, 'brand', 'brand.md'), brandMarkdown({ name, voice, neverSay }));
 
   await mustRun(d.run, 'git', ['init', '-b', 'main'], { cwd: target });

@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resolveAppRepo } from '../../src/config/paths.js';
+import { recordAppRepo, resolveAppRepo } from '../../src/config/paths.js';
 
 const saved = process.env.STOREHUB_CONFIG_DIR;
 afterEach(() => {
@@ -34,5 +34,16 @@ describe('resolveAppRepo', () => {
     await writeFile(join(dir, 'paths.yml'), 'apps:\n  other: /x\n');
     process.env.STOREHUB_CONFIG_DIR = dir;
     await expect(resolveAppRepo('muazzin')).rejects.toThrow('No local path for muazzin.');
+  });
+});
+
+describe('recordAppRepo', () => {
+  it('writes paths.yml that resolveAppRepo reads back, keeping other apps', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cfg-'));
+    process.env.STOREHUB_CONFIG_DIR = join(dir, 'nested');
+    await recordAppRepo('a', '/code/a');
+    await recordAppRepo('b', '/code/b');
+    expect(await resolveAppRepo('a')).toBe('/code/a');
+    expect(await resolveAppRepo('b')).toBe('/code/b');
   });
 });
