@@ -120,6 +120,20 @@ describe('renderAppPage', () => {
   });
 });
 
+describe('inline script contract', () => {
+  it('posts to the plan routes with the plan body shapes', () => {
+    const html = renderAppPage(view(), o);
+    expect(html).toContain("'/apps/'+encodeURIComponent(app)+'/'+path");
+    expect(html).toContain("path='edits'");
+    expect(html).toContain('body={lang:b.dataset.lang,fields:{}}');
+    expect(html).toContain("body={apk:i?i.value:''}");
+    expect(html).toContain('x-storehub-csrf');
+    expect(html).toContain('id="apk"');
+    expect(html).toContain('refresh=1');
+    expect(html).not.toContain('/api/');
+  });
+});
+
 describe('renderAppsPage', () => {
   it('lists every app with a link', () => {
     const data: DashboardData = { generatedAt: 'now', apps: [view(), view({ id: 'other', name: 'Other' })] };

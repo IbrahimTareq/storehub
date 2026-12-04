@@ -65,12 +65,14 @@ function say(m){var s=document.getElementById('status');if(s)s.textContent=m;}
 document.querySelectorAll('textarea[data-limit]').forEach(function(t){t.addEventListener('input',function(){count(t)});count(t);});
 document.querySelectorAll('select[name="lang"]').forEach(function(s){s.addEventListener('change',function(){s.form.submit()});});
 document.querySelectorAll('[data-action]').forEach(function(b){b.addEventListener('click',function(ev){
- ev.preventDefault();var app=b.dataset.app,a=b.dataset.action,body={};
- if(a==='save'){body.lang=b.dataset.lang;document.querySelectorAll('textarea[data-limit]').forEach(function(t){body[t.name]=t.value;});}
+ ev.preventDefault();var app=b.dataset.app,a=b.dataset.action,body={},path=a;
+ if(a==='save'){path='edits';body={lang:b.dataset.lang,fields:{}};document.querySelectorAll('textarea[data-limit]').forEach(function(t){body.fields[t.name]=t.value;});}
+ if(a==='studio'){var i=document.getElementById('apk');body={apk:i?i.value:''};}
  say('Working...');
- post('/api/apps/'+encodeURIComponent(app)+'/'+a,body).then(function(r){
-  var m=r.j&&(r.j.error||r.j.message||r.j.url);say(r.ok?(m||'Done'):(m||'Failed'));
-  if(r.ok&&a==='save')location.reload();
+ post('/apps/'+encodeURIComponent(app)+'/'+path,body).then(function(r){
+  var s=document.getElementById('status');if(!s)return;s.textContent=(r.j&&r.j.message)||(r.ok?'Done':'Failed');
+  if(r.j&&typeof r.j.url==='string'&&/^https?:\\/\\//.test(r.j.url)){var l=document.createElement('a');l.href=r.j.url;l.textContent=' Open';l.target='_blank';l.rel='noopener';s.appendChild(l);}
+  if(r.ok&&r.j&&r.j.ok&&a==='save')location.reload();
  },function(){say('Request failed');});
 });});
 })();
@@ -155,6 +157,7 @@ export function renderAppPage(app: AppView, o: { csrf: string; accent: string; l
   const header = `<header class="bar"><h1>${e(app.name)}</h1>
 <form method="get" action="${appUrl}"><select name="lang" aria-label="Language">${options}</select><noscript> <button type="submit">Go</button></noscript></form>
 <a class="btn" href="${appUrl}?lang=${encodeURIComponent(lang)}&amp;refresh=1">Refresh</a>
+<input id="apk" type="text" name="apk" placeholder="Path to APK" aria-label="APK path" size="28">
 <button type="button" data-action="studio" data-app="${e(app.id)}">Open screenshot studio</button>
 <button type="button" class="primary" data-action="pr" data-app="${e(app.id)}">Create PR</button>
 ${liveStatus}<span id="status" class="note" role="status"></span>
