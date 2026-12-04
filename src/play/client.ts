@@ -97,7 +97,7 @@ export function createPlayClient(o: {
     return t;
   }
 
-  async function send(method: string, url: string, headers: Record<string, string>, body?: string | Buffer): Promise<string> {
+  async function send(method: string, url: string, headers: Record<string, string>, body?: string | Buffer): Promise<{ text: string; status: number }> {
     const endpoint = new URL(url).pathname;
     const res = await doFetch(url, {
       method,
@@ -113,11 +113,11 @@ export function createPlayClient(o: {
       } catch { /* non-JSON error body */ }
       throw new PlayApiError(res.status, endpoint, `Play API ${method} ${endpoint} failed: ${res.status}${detail}`);
     }
-    return text;
+    return { text, status: res.status };
   }
 
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const text = await send(
+    const { text } = await send(
       method, `${base}${path}`,
       body !== undefined ? { 'content-type': 'application/json' } : {},
       body !== undefined ? JSON.stringify(body) : undefined,
@@ -177,8 +177,14 @@ export function createPlayClient(o: {
     },
     async uploadImage(id, lang, type, bytes, contentType) {
       const url = `${uploadBase}${imgPath(id, lang, type)}?uploadType=media`;
-      const text = await send('POST', url, { 'content-type': contentType }, bytes);
-      return imageFromApi((JSON.parse(text) as { image?: ApiImage }).image ?? {});
+      const { text, status } = await send('POST', url, { 'content-type': contentType }, bytes);
+      let image: ApiImage | undefined;
+      try { image = (JSON.parse(text) as { image?: ApiImage }).image; } catch { /* handled below */ }
+      if (!image || typeof image.id !== 'string' || !image.id || typeof image.sha256 !== 'string' || !image.sha256) {
+        const endpoint = new URL(url).pathname;
+        throw new PlayApiError(status, endpoint, `Play API POST ${endpoint} returned no image`);
+      }
+      return imageFromApi(image);
     },
     async deleteAllImages(id, lang, type) { await call('DELETE', imgPath(id, lang, type)); },
   };

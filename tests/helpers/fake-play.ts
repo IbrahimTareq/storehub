@@ -6,7 +6,7 @@ export interface FakeImage { id?: string; sha256?: string; url?: string; bytes?:
 export type FakeInitial = Omit<PlayLiveState, 'images'> & {
   images?: Record<Lang, Partial<Record<ImageType, FakeImage[]>>>;
 };
-export interface FakeReq { method: string; path: string; callIndex: number; query: Record<string, string> }
+export interface FakeReq { method: string; path: string; callIndex: number; query: Record<string, string>; headers: Record<string, string> }
 export interface FakePlayOpts {
   failOn?: (req: FakeReq) => { status: number; body?: unknown } | undefined;
 }
@@ -81,7 +81,8 @@ export function createFakePlay(initial: FakeInitial, opts: FakePlayOpts = {}): F
     const path = up
       ? decodeURIComponent(up[1]! + up[2]!)
       : decodeURIComponent((url.origin + url.pathname).slice(base![0].length));
-    const req: FakeReq = { method, path, callIndex: calls.length, query: Object.fromEntries(url.searchParams) };
+    const req: FakeReq = { method, path, callIndex: calls.length, query: Object.fromEntries(url.searchParams),
+      headers: Object.fromEntries(new Headers(init?.headers).entries()) };
     calls.push(req);
 
     const injected = opts.failOn?.(req);
@@ -144,9 +145,9 @@ export function createFakePlay(initial: FakeInitial, opts: FakePlayOpts = {}): F
       if (method === 'GET') return json(200, { images: edit.images?.[lang]?.[type] ?? [] });
       if (method === 'DELETE') {
         const byLang = ((edit.images ??= {})[lang] ??= {});
-        const deleted = byLang[type] ?? [];
+        const removed = byLang[type] ?? [];
         byLang[type] = [];
-        return json(200, { deleted });
+        return json(200, { deleted: removed });
       }
     }
     const tm = /^\/tracks\/([^/]+)$/.exec(rest);

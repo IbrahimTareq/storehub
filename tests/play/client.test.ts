@@ -152,9 +152,26 @@ describe('play client', () => {
       const up = fake.calls.find((c) => c.method === 'POST' && c.path.includes('/phoneScreenshots'))!;
       expect(up.path).toBe(`/upload/androidpublisher/v3/applications/com.x.app/edits/${id}/listings/en-US/phoneScreenshots`);
       expect(up.query.uploadType).toBe('media');
+      expect(up.headers['content-type']).toBe('image/png');
       expect(fake.committed().images?.['en-US']?.phoneScreenshots ?? []).toEqual([]);
       await client.commitEdit(id, { changesNotSentForReview: false });
       expect(fake.committed().images?.['en-US']?.phoneScreenshots?.map((x) => x.sha256)).toEqual([sha(bytes)]);
+    });
+
+    it('uploads JPEGs with the jpeg content type', async () => {
+      const { fake, client } = imgSetup();
+      const id = await client.openEdit();
+      await client.uploadImage(id, 'en-US', 'featureGraphic', Buffer.from('jpg'), 'image/jpeg');
+      expect(fake.calls.at(-1)!.headers['content-type']).toBe('image/jpeg');
+    });
+
+    it('a 2xx upload response without an image throws PlayApiError', async () => {
+      const { client } = imgSetup({ failOn: (r) => (r.path.startsWith('/upload/') ? { status: 200, body: {} } : undefined) });
+      const id = await client.openEdit();
+      const err = await client.uploadImage(id, 'en-US', 'icon', Buffer.from('x'), 'image/png').catch((e) => e);
+      expect(err).toBeInstanceOf(PlayApiError);
+      expect((err as PlayApiError).status).toBe(200);
+      expect((err as Error).message).toMatch(/^Play API POST \/upload\/.* returned no image$/);
     });
 
     it('deleteAllImages then commit leaves an empty type', async () => {
