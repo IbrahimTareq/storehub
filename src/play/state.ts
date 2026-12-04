@@ -1,5 +1,5 @@
 import { writePlayListings } from '../content/listing.js';
-import type { PlayLiveState, TrackName, TrackRelease } from '../types.js';
+import type { ImageType, PlayLiveState, TrackName, TrackRelease } from '../types.js';
 import type { PlayClient } from './client.js';
 
 /**
@@ -12,7 +12,11 @@ export function namesVersion(r: TrackRelease, version: string): boolean {
   return n === version || n.includes(`(${version})`) || n.startsWith(`${version} `);
 }
 
-export async function readLiveState(play: PlayClient, tracks: TrackName[]): Promise<PlayLiveState> {
+export async function readLiveState(
+  play: PlayClient,
+  tracks: TrackName[],
+  opts: { images?: ImageType[] } = {},
+): Promise<PlayLiveState> {
   const id = await play.openEdit();
   let failed = false;
   try {
@@ -20,7 +24,14 @@ export async function readLiveState(play: PlayClient, tracks: TrackName[]): Prom
     const listings = await play.listListings(id);
     const trackMap: PlayLiveState['tracks'] = {};
     for (const t of tracks) trackMap[t] = await play.getTrack(id, t);
-    return { details, listings, tracks: trackMap };
+    if (!opts.images) return { details, listings, tracks: trackMap };
+    const images: NonNullable<PlayLiveState['images']> = {};
+    for (const lang of Object.keys(listings)) {
+      const byType: NonNullable<PlayLiveState['images']>[string] = {};
+      for (const t of opts.images) byType[t] = await play.listImages(id, lang, t);
+      images[lang] = byType;
+    }
+    return { details, listings, tracks: trackMap, images };
   } catch (e) {
     failed = true;
     throw e;

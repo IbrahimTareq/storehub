@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPlayClient, PlayApiError } from '../../src/play/client.js';
+import { createHash } from 'node:crypto';
 import { createFakePlay } from '../helpers/fake-play.js';
 import type { PlayLiveState } from '../../src/types.js';
 
@@ -117,5 +118,62 @@ describe('play client', () => {
   it('service account JSON without client_email is rejected', async () => {
     const client = createPlayClient({ serviceAccountJson: '{"private_key":"SECRET"}', packageName: 'p' });
     await expect(client.openEdit()).rejects.toThrow('Invalid service account JSON');
+  });
+
+  describe('images', () => {
+    const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+    const withImages = () => {
+      const i = initial();
+      i.images = { 'en-US': { icon: [{ id: 'i1', sha256: 'aa', url: 'https://x/i1' }] } };
+      return i;
+    };
+    function imgSetup(opts?: Parameters<typeof createFakePlay>[1]) {
+      const fake = createFakePlay(withImages(), opts);
+      const client = createPlayClient({
+        serviceAccountJson: '{}', packageName: 'com.x.app', fetch: fake.fetch, getAccessToken: async () => 't',
+      });
+      return { fake, client };
+    }
+
+    it('listImages maps id, sha256 and url; empty types give []', async () => {
+      const { client } = imgSetup();
+      const id = await client.openEdit();
+      expect(await client.listImages(id, 'en-US', 'icon')).toEqual([{ id: 'i1', sha256: 'aa', url: 'https://x/i1' }]);
+      expect(await client.listImages(id, 'en-US', 'featureGraphic')).toEqual([]);
+      expect(await client.listImages(id, 'ar', 'icon')).toEqual([]);
+    });
+
+    it('uploadImage posts raw bytes to the upload base and shows in committed() only after commit', async () => {
+      const { fake, client } = imgSetup();
+      const bytes = Buffer.from('png-bytes');
+      const id = await client.openEdit();
+      const img = await client.uploadImage(id, 'en-US', 'phoneScreenshots', bytes, 'image/png');
+      expect(img.sha256).toBe(sha(bytes));
+      const up = fake.calls.find((c) => c.method === 'POST' && c.path.includes('/phoneScreenshots'))!;
+      expect(up.path).toBe(`/upload/androidpublisher/v3/applications/com.x.app/edits/${id}/listings/en-US/phoneScreenshots`);
+      expect(up.query.uploadType).toBe('media');
+      expect(fake.committed().images?.['en-US']?.phoneScreenshots ?? []).toEqual([]);
+      await client.commitEdit(id, { changesNotSentForReview: false });
+      expect(fake.committed().images?.['en-US']?.phoneScreenshots?.map((x) => x.sha256)).toEqual([sha(bytes)]);
+    });
+
+    it('deleteAllImages then commit leaves an empty type', async () => {
+      const { fake, client } = imgSetup();
+      const id = await client.openEdit();
+      await client.deleteAllImages(id, 'en-US', 'icon');
+      await client.commitEdit(id, { changesNotSentForReview: false });
+      expect(fake.committed().images?.['en-US']?.icon).toEqual([]);
+    });
+
+    it('a 403 on upload throws PlayApiError and never leaks the bytes', async () => {
+      const { client } = imgSetup({ failOn: (r) => (r.path.startsWith('/upload/') ? { status: 403 } : undefined) });
+      const id = await client.openEdit();
+      const err = await client.uploadImage(id, 'en-US', 'icon', Buffer.from('SECRET-BYTES'), 'image/png').catch((e) => e);
+      expect(err).toBeInstanceOf(PlayApiError);
+      expect((err as PlayApiError).status).toBe(403);
+      expect((err as Error).message).toContain('403');
+      expect((err as Error).message).not.toContain('SECRET-BYTES');
+      expect((err as Error).message).not.toContain(Buffer.from('SECRET-BYTES').toString('base64'));
+    });
   });
 });

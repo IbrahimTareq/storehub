@@ -1,9 +1,10 @@
 import { JWT } from 'google-auth-library';
 import type {
-  Lang, PlayDetails, PlayListing, PlayListings, TrackName, TrackRelease,
+  ImageType, Lang, LiveImage, PlayDetails, PlayListing, PlayListings, TrackName, TrackRelease,
 } from '../types.js';
 
 const API = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications';
+const UPLOAD_API = 'https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications';
 const SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 
 export class PlayApiError extends Error {
@@ -24,7 +25,13 @@ export interface PlayClient {
   putListing(id: string, lang: Lang, l: PlayListing): Promise<void>;
   getTrack(id: string, track: TrackName): Promise<TrackRelease[]>;
   putTrack(id: string, track: TrackName, releases: TrackRelease[]): Promise<void>;
+  listImages(id: string, lang: Lang, type: ImageType): Promise<LiveImage[]>;
+  uploadImage(id: string, lang: Lang, type: ImageType, bytes: Buffer, contentType: 'image/png' | 'image/jpeg'): Promise<LiveImage>;
+  deleteAllImages(id: string, lang: Lang, type: ImageType): Promise<void>;
 }
+
+interface ApiImage { id?: string; sha256?: string; url?: string }
+const imageFromApi = (i: ApiImage): LiveImage => ({ id: i.id ?? '', sha256: i.sha256 ?? '', url: i.url ?? '' });
 
 interface ApiRelease {
   versionCodes?: string[]; status: string; userFraction?: number; name?: string;
@@ -60,6 +67,7 @@ export function createPlayClient(o: {
 }): PlayClient {
   const doFetch = o.fetch ?? fetch;
   const base = `${API}/${encodeURIComponent(o.packageName)}`;
+  const uploadBase = `${UPLOAD_API}/${encodeURIComponent(o.packageName)}`;
   let jwt: JWT | undefined;
 
   async function token(): Promise<string> {
@@ -89,16 +97,12 @@ export function createPlayClient(o: {
     return t;
   }
 
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const url = `${base}${path}`;
+  async function send(method: string, url: string, headers: Record<string, string>, body?: string | Buffer): Promise<string> {
     const endpoint = new URL(url).pathname;
     const res = await doFetch(url, {
       method,
-      headers: {
-        authorization: `Bearer ${await token()}`,
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      headers: { authorization: `Bearer ${await token()}`, ...headers },
+      ...(body !== undefined ? { body: body as BodyInit } : {}),
     });
     const text = await res.text();
     if (!res.ok) {
@@ -109,10 +113,21 @@ export function createPlayClient(o: {
       } catch { /* non-JSON error body */ }
       throw new PlayApiError(res.status, endpoint, `Play API ${method} ${endpoint} failed: ${res.status}${detail}`);
     }
+    return text;
+  }
+
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const text = await send(
+      method, `${base}${path}`,
+      body !== undefined ? { 'content-type': 'application/json' } : {},
+      body !== undefined ? JSON.stringify(body) : undefined,
+    );
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
   const e = (id: string) => `/edits/${encodeURIComponent(id)}`;
+  const imgPath = (id: string, lang: string, type: string) =>
+    `${e(id)}/listings/${encodeURIComponent(lang)}/${encodeURIComponent(type)}`;
 
   return {
     async openEdit() {
@@ -156,5 +171,15 @@ export function createPlayClient(o: {
     async putTrack(id, track, releases) {
       await call('PUT', `${e(id)}/tracks/${encodeURIComponent(track)}`, { track, releases: releases.map(releaseToApi) });
     },
+    async listImages(id, lang, type) {
+      const r = await call<{ images?: ApiImage[] }>('GET', imgPath(id, lang, type));
+      return (r.images ?? []).map(imageFromApi);
+    },
+    async uploadImage(id, lang, type, bytes, contentType) {
+      const url = `${uploadBase}${imgPath(id, lang, type)}?uploadType=media`;
+      const text = await send('POST', url, { 'content-type': contentType }, bytes);
+      return imageFromApi((JSON.parse(text) as { image?: ApiImage }).image ?? {});
+    },
+    async deleteAllImages(id, lang, type) { await call('DELETE', imgPath(id, lang, type)); },
   };
 }

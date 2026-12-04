@@ -1,5 +1,11 @@
-import type { PlayLiveState, TrackRelease } from '../../src/types.js';
+import { createHash } from 'node:crypto';
+import type { ImageType, Lang, LiveImage, PlayLiveState, TrackRelease } from '../../src/types.js';
 
+/** Initial images: id/url are filled in deterministically; sha256 may be derived from `bytes`. */
+export interface FakeImage { id?: string; sha256?: string; url?: string; bytes?: Buffer }
+export type FakeInitial = Omit<PlayLiveState, 'images'> & {
+  images?: Record<Lang, Partial<Record<ImageType, FakeImage[]>>>;
+};
 export interface FakeReq { method: string; path: string; callIndex: number; query: Record<string, string> }
 export interface FakePlayOpts {
   failOn?: (req: FakeReq) => { status: number; body?: unknown } | undefined;
@@ -16,6 +22,8 @@ export interface FakePlay {
 
 const BASE_RE = /^https:\/\/androidpublisher\.googleapis\.com\/androidpublisher\/v3\/applications\/[^/]+/;
 
+const sha256 = (b: Buffer | Uint8Array) => createHash('sha256').update(b).digest('hex');
+const UPLOAD_RE = /^https:\/\/androidpublisher\.googleapis\.com(\/upload\/androidpublisher\/v3\/applications\/[^/]+)(\/edits\/([^/:]+)\/listings\/([^/]+)\/([^/]+))$/;
 const clone = <T>(v: T): T => structuredClone(v);
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -46,8 +54,20 @@ function fromApi(r: ApiRelease): TrackRelease {
   };
 }
 
-export function createFakePlay(initial: PlayLiveState, opts: FakePlayOpts = {}): FakePlay {
-  let committedState = clone(initial);
+export function createFakePlay(initial: FakeInitial, opts: FakePlayOpts = {}): FakePlay {
+  let imgSeq = 0;
+  const fill = (i: FakeImage): LiveImage => {
+    imgSeq += 1;
+    const sha = i.sha256 ?? (i.bytes ? sha256(i.bytes) : `sha-${imgSeq}`);
+    return { id: i.id ?? `img-${imgSeq}`, sha256: sha, url: i.url ?? `https://fake.play/img/${sha}` };
+  };
+  const { images: initialImages, ...rest } = initial;
+  let committedState: PlayLiveState = clone(rest);
+  if (initialImages) {
+    committedState.images = Object.fromEntries(Object.entries(initialImages).map(([lang, byType]) => [
+      lang, Object.fromEntries(Object.entries(byType).map(([t, list]) => [t, (list ?? []).map(fill)])),
+    ]));
+  }
   const edits = new Map<string, PlayLiveState>();
   const calls: FakeReq[] = [];
   let opened = 0, committed = 0, deleted = 0, validated = 0;
@@ -55,15 +75,30 @@ export function createFakePlay(initial: PlayLiveState, opts: FakePlayOpts = {}):
   const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     const method = (init?.method ?? 'GET').toUpperCase();
-    const base = BASE_RE.exec(url.origin + url.pathname);
-    if (!base) return notFound(url.pathname);
-    const path = decodeURIComponent((url.origin + url.pathname).slice(base[0].length));
+    const up = UPLOAD_RE.exec(url.origin + url.pathname);
+    const base = up ? null : BASE_RE.exec(url.origin + url.pathname);
+    if (!base && !up) return notFound(url.pathname);
+    const path = up
+      ? decodeURIComponent(up[1]! + up[2]!)
+      : decodeURIComponent((url.origin + url.pathname).slice(base![0].length));
     const req: FakeReq = { method, path, callIndex: calls.length, query: Object.fromEntries(url.searchParams) };
     calls.push(req);
 
     const injected = opts.failOn?.(req);
     if (injected) {
       return json(injected.status, injected.body ?? { error: { code: injected.status, message: `injected failure ${injected.status}` } });
+    }
+
+    if (up) {
+      const edit = edits.get(decodeURIComponent(up[3]!));
+      if (!edit) return notFound(`edit ${up[3]}`);
+      if (method !== 'POST') return notFound(path);
+      const raw = init?.body as Buffer | Uint8Array | undefined;
+      const img = fill({ bytes: Buffer.from(raw ?? []) });
+      const lang = decodeURIComponent(up[4]!), type = decodeURIComponent(up[5]!) as ImageType;
+      const byLang = ((edit.images ??= {})[lang] ??= {});
+      (byLang[type] ??= []).push(img);
+      return json(200, { image: img });
     }
 
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -102,6 +137,17 @@ export function createFakePlay(initial: PlayLiveState, opts: FakePlayOpts = {}):
       const { title, shortDescription, fullDescription } = body;
       edit.listings[lm[1]!] = { title, shortDescription, fullDescription };
       return json(200, { language: lm[1], title, shortDescription, fullDescription });
+    }
+    const im = /^\/listings\/([^/]+)\/([^/]+)$/.exec(rest);
+    if (im) {
+      const [, lang, type] = im as unknown as [string, string, ImageType];
+      if (method === 'GET') return json(200, { images: edit.images?.[lang]?.[type] ?? [] });
+      if (method === 'DELETE') {
+        const byLang = ((edit.images ??= {})[lang] ??= {});
+        const deleted = byLang[type] ?? [];
+        byLang[type] = [];
+        return json(200, { deleted });
+      }
     }
     const tm = /^\/tracks\/([^/]+)$/.exec(rest);
     if (tm) {

@@ -67,3 +67,26 @@ describe('pullPlay', () => {
     expect(await readFile(join(dir, 'listing/play/en-US/title.txt'), 'utf8')).toBe('T\n');
   });
 });
+
+describe('readLiveState images', () => {
+  it('lists requested image types for every live listing language and deletes its edit', async () => {
+    const fake = createFakePlay({
+      ...initial,
+      listings: { ...initial.listings, ar: { title: 'ت', shortDescription: 'ق', fullDescription: 'ك' } },
+      images: { 'en-US': { icon: [{ sha256: 'aa' }] }, ar: { icon: [{ sha256: 'bb' }] } },
+    });
+    const play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.x', fetch: fake.fetch, getAccessToken: async () => 't' });
+    const s = await readLiveState(play, ['production'], { images: ['icon', 'featureGraphic'] });
+    expect(s.images?.['en-US']?.icon?.map((i) => i.sha256)).toEqual(['aa']);
+    expect(s.images?.ar?.icon?.map((i) => i.sha256)).toEqual(['bb']);
+    expect(s.images?.ar?.featureGraphic).toEqual([]);
+    expect(fake.editsOpened).toBe(1);
+    expect(fake.editsDeleted).toBe(1);
+    expect(fake.editsCommitted).toBe(0);
+  });
+
+  it('omits images when not requested', async () => {
+    const { play } = setup();
+    expect((await readLiveState(play, ['production'])).images).toBeUndefined();
+  });
+});
