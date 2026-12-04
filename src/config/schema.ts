@@ -48,6 +48,18 @@ const PlayStore = z
     path: ['languages'],
   });
 
+const Visuals = z.object({
+  play: z
+    .object({
+      screenshots: z
+        .object({ device: z.string().min(1).default('pixel-10-pro'), previewVideo: z.boolean().default(false) })
+        .prefault({}),
+      featureGraphic: z.object({ enabled: z.boolean().default(true) }).prefault({}),
+      icon: z.object({ source: z.string().min(1).default('app') }).prefault({}),
+    })
+    .prefault({}),
+});
+
 export const AppConfig = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -59,6 +71,7 @@ export const AppConfig = z.object({
     })
     .default('pr'),
   stores: z.object({ play: PlayStore }),
+  visuals: Visuals.prefault({}),
 });
 export type AppConfig = z.infer<typeof AppConfig>;
 

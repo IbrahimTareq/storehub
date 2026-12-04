@@ -9,3 +9,4 @@ export interface TrackRelease { versionCodes: string[]; status: ReleaseStatus; u
 export interface PlayLiveState { details: PlayDetails; listings: PlayListings; tracks: Partial<Record<TrackName, TrackRelease[]>> }
 export interface Issue { level: 'error' | 'warning'; code: string; field: string; lang?: Lang; message: string }
 export interface BuildEvent { app: string; platform: 'android' | 'ios'; version: string; buildNumber: string; commitSha: string }
+export type ImageType = 'phoneScreenshots' | 'featureGraphic' | 'icon';

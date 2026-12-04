@@ -1,0 +1,18 @@
+# Brand tokens shared by every app. Per-app tweaks go in apps/<id>/tokens.override.yml.
+# Font paths are relative to this brand/ folder. Add the font files yourself
+# (for example Inter from https://rsms.me/inter/) under brand/fonts/.
+colors:
+  primary: '#1B1B1B'
+  background: '#FFFFFF'
+  text: '#1B1B1B'
+  accent: '#2563EB'
+fonts:
+  heading:
+    family: Inter
+    files:
+      '700': fonts/Inter-Bold.ttf
+  body:
+    family: Inter
+    files:
+      '400': fonts/Inter-Regular.ttf
+# logo: logo.png

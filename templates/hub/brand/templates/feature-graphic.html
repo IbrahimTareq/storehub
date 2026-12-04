@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="{{lang}}" dir="{{dir}}">
+<head>
+<meta charset="utf-8">
+<style>
+{{fontFaces}}
+html, body { margin: 0; padding: 0; }
+body {
+  width: 1024px; height: 500px; overflow: hidden;
+  background: {{colors.background}}; color: {{colors.text}};
+  font-family: '{{fonts.body}}', sans-serif;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 64px; box-sizing: border-box;
+}
+.copy { flex: 1; }
+h1 { font-family: '{{fonts.heading}}', sans-serif; font-size: 64px; line-height: 1.1; margin: 0 0 16px; color: {{colors.primary}}; }
+p { font-size: 28px; margin: 0; color: {{colors.accent}}; }
+img { width: 200px; height: 200px; object-fit: contain; }
+</style>
+</head>
+<body>
+  <div class="copy">
+    <h1>{{headline}}</h1>
+    <p>{{subhead}}</p>
+  </div>
+  <img src="{{logo}}" alt="">
+</body>
+</html>
