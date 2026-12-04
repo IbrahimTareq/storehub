@@ -40,7 +40,7 @@ async function setup(
   const fake = createFakePlay({ ...live, tracks: { production } });
   const play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.muazzin.app', fetch: fake.fetch, getAccessToken: async () => 't' });
   const deps: LaneDeps = { hubDir, hub, github, model, play, now: () => NOW };
-  return { deps, github, model };
+  return { deps, github, model, fake };
 }
 const ghCalls = (g: { calls: { method: string; args: unknown[] }[] }, m: string) => g.calls.filter((c) => c.method === m);
 
@@ -75,6 +75,21 @@ describe('prepareRelease', () => {
     expect(r.body).toContain('en-US phoneScreenshots: 0 → 2 (2 changed)');
     expect(r.body).toContain('en-US icon: 0 → 1 (1 changed)');
     expect(r.body).toContain('https://github.com/bisicos/store-hub/blob/main/apps/muazzin/graphics/play/en-US/icon.png?raw=true');
+  });
+
+  it('warns once and reads no live images for a hub without graphics', async () => {
+    const r = await prepareRelease(s.deps, { appId: 'muazzin', dryRun: true });
+    expect(r.issues).toContainEqual(expect.objectContaining({ level: 'warning', code: 'images-not-set-up' }));
+    expect(r.body).not.toContain('### Images');
+    expect(s.fake.calls.filter((c) => /\/(phoneScreenshots|featureGraphic|icon)$/.test(c.path))).toEqual([]);
+  });
+
+  it('reports image errors in the body once graphics exist', async () => {
+    const set = await validImages();
+    await writeImages(join(s.deps.hubDir, 'apps', 'muazzin'), 'en-US', { phoneScreenshots: set.phoneScreenshots });
+    const r = await prepareRelease(s.deps, { appId: 'muazzin', dryRun: true });
+    expect(r.issues.filter((i) => i.code === 'image-missing').map((i) => i.field)).toEqual(['images.featureGraphic', 'images.icon']);
+    expect(r.body).toContain('Checks failed');
   });
 
   it('puts the rollout line and checklist in the body', async () => {

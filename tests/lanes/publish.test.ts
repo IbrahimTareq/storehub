@@ -44,8 +44,8 @@ interface SetupOpts {
   liveListings?: (repo: PlayListings) => PlayListings;
   appJson?: string | null;
   appYml?: (s: string) => string;
-  /** The repo's en-US images; defaults to a valid set. */
-  images?: ImageSet;
+  /** The repo's en-US images; defaults to a valid set. `null`: no graphics folder at all. */
+  images?: ImageSet | null;
   /** Live en-US images; defaults to the repo's. */
   liveImgs?: ImageSet;
 }
@@ -59,8 +59,8 @@ async function setup(o: SetupOpts = {}) {
   for (const r of o.releases ?? []) await writeRelease(hubDir, 'muazzin', r);
   for (const [v, n] of Object.entries(o.notes ?? {})) await writeNotes(appDir, v, n);
   const repoListings = await readPlayListings(appDir);
-  const images = o.images ?? (await validImages());
-  await writeImages(appDir, 'en-US', images);
+  const images = o.images === null ? {} : (o.images ?? (await validImages()));
+  if (o.images !== null) await writeImages(appDir, 'en-US', images);
   const production = o.production === undefined ? LIVE_PROD : o.production;
   const fake = createFakePlay({
     details: { defaultLanguage: 'en-US' },
@@ -497,6 +497,41 @@ describe('publishApp', () => {
       expect(body.startsWith(r.summary)).toBe(true);
       expect(body).toContain('en-US phoneScreenshots: 2 → 3 (1 changed)');
       expect(body).toContain('https://github.com/bisicos/store-hub/blob/feat/apps/muazzin/graphics/play/en-US/phoneScreenshots/03.png?raw=true');
+    });
+
+    it('publishes a text-only hub as before: no image checks, no image calls, one warning', async () => {
+      const set = await validImages();
+      const s = await setup({
+        images: null,
+        liveImgs: set,
+        liveListings: (l) => ({ 'en-US': { ...l['en-US']!, title: 'Old title' } }),
+      });
+      const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+      expect(r.committed).toBe(true);
+      expect(r.summary).toContain('Listing updated: en-US');
+      expect(r.summary).toContain('- No store images in the hub yet; images are left as they are on Play. (images-not-set-up)');
+      expect(s.fake.calls.filter((c) => /\/(phoneScreenshots|featureGraphic|icon)$/.test(c.path))).toEqual([]);
+      expect(s.fake.committed().images?.['en-US']?.icon).toHaveLength(1);
+    });
+
+    it('refuses a hub whose default language has only screenshots', async () => {
+      const set = await validImages();
+      const s = await setup({ ...PENDING, images: { phoneScreenshots: set.phoneScreenshots }, liveImgs: set });
+      const e = await publishApp(s.deps, { appId: 'muazzin', dryRun: false }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(PublishError);
+      expect((e as Error).message).toContain('images.featureGraphic');
+      expect((e as Error).message).toContain('images.icon');
+      expect(s.fake.editsOpened).toBe(0);
+    });
+
+    it('notes ignored images for a language the app does not have', async () => {
+      const set = await validImages();
+      const s = await setup({ images: set });
+      await writeImages(s.appDir, 'ar', set);
+      const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+      expect(r.committed).toBe(false);
+      expect(r.summary).toContain('graphics/play/ar is ignored: ar is not one of the app languages (images-ignored)');
+      expect(s.fake.calls.filter((c) => c.path.includes('/listings/ar'))).toEqual([]);
     });
 
     it('writes nothing about images to hub files after a commit', async () => {

@@ -2,10 +2,11 @@ import { join } from 'node:path';
 import { draftNotes } from '../ai/draft-notes.js';
 import { enabledImageTypes } from '../brand/kit.js';
 import { checkPlayContent, hasErrors } from '../check/check.js';
+import { checkPlayImages } from '../check/images.js';
 import { listReleases, loadApp, readLedger, readRelease, serializeRelease } from '../config/load.js';
 import type { ReleaseFile } from '../config/schema.js';
 import { readBrand } from '../content/brand.js';
-import { readRepoImages, selectImages } from '../content/images.js';
+import { hasPlayGraphics, readRepoImages, selectImages } from '../content/images.js';
 import { serializeNotes } from '../content/notes.js';
 import { readPlayListings } from '../content/listing.js';
 import { diffPlay, renderDiffMarkdown } from '../diff/diff.js';
@@ -41,15 +42,17 @@ export async function prepareRelease(
   const pending = (await listReleases(deps.hubDir, o.appId)).find((r) => r.status === 'pending');
   if (pending) throw new ReleaseError(`A release for ${app.id} is already pending (${pending.version}). Merge or close its PR first.`);
 
+  const appDir = join(deps.hubDir, 'apps', app.id);
   const imageTypes = enabledImageTypes(app);
-  const live = await readLiveState(deps.play, ['production'], { images: imageTypes });
+  // No graphics/play folder: the app has not adopted store images, so images are left alone on Play.
+  const imagesSetUp = await hasPlayGraphics(appDir);
+  const live = await readLiveState(deps.play, ['production'], imagesSetUp ? { images: imageTypes } : {});
   if ((live.tracks.production ?? []).some((r) => namesVersion(r, version))) {
     throw new ReleaseError(
       `Version ${version} is already live on production for ${app.id}. Merge the version-bump PR on ${app.repo} and ship a new build first.`,
     );
   }
 
-  const appDir = join(deps.hubDir, 'apps', app.id);
   const play = app.stores.play;
   const base = lastOnTrack(ledger, 'production')?.commitSha ?? null;
   const commits = await deps.github.compareCommits(app.repo, base, build.commitSha);
@@ -57,10 +60,11 @@ export async function prepareRelease(
   const drafted = await draftNotes({ model: deps.model, commits, languages: play.languages, audience: 'public', brand });
 
   const listings = await readPlayListings(appDir);
-  const images = selectImages(await readRepoImages(appDir), play.languages, imageTypes);
+  const images = imagesSetUp ? selectImages(await readRepoImages(appDir), play.languages, imageTypes) : {};
   const diff = diffPlay(live, { listings, images });
   const issues = [
     ...checkPlayContent({ listings, notes: drafted.notes, requiredLanguages: play.languages, brand }),
+    ...(await checkPlayImages(appDir, { languages: play.languages, defaultLanguage: play.defaultLanguage, enabled: imageTypes })),
     ...drafted.issues,
   ];
 

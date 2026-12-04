@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { relative } from 'node:path';
 import sharp, { type Metadata } from 'sharp';
-import { readRepoImages, type RepoImage } from '../content/images.js';
+import { hasPlayGraphics, readRepoImages, type RepoImage } from '../content/images.js';
 import { PLAY_SPEC } from '../specs/play.js';
 import type { ImageType, Issue, Lang } from '../types.js';
 
@@ -68,9 +68,38 @@ async function checkOne(appDir: string, type: ImageType, lang: Lang, img: RepoIm
   return issues;
 }
 
+const IMAGES_NOT_SET_UP: Issue = {
+  level: 'warning',
+  code: 'images-not-set-up',
+  field: 'images',
+  message: 'No store images in the hub yet; images are left as they are on Play.',
+};
+
+const imagePath = (lang: Lang, type: ImageType) =>
+  `graphics/play/${lang}/${type === 'phoneScreenshots' ? 'phoneScreenshots' : `${type}.png`}`;
+
+/**
+ * An app with no `graphics/play/` folder has not adopted store images: one warning, no rules. Once the
+ * folder exists the default language needs every enabled type.
+ */
 export async function checkPlayImages(appDir: string, o: ImageCheckOptions): Promise<Issue[]> {
+  if (!(await hasPlayGraphics(appDir))) return [{ ...IMAGES_NOT_SET_UP }];
   const repo = await readRepoImages(appDir);
   const issues: Issue[] = [];
+  for (const [lang, have] of Object.entries(repo)) {
+    const types = Object.keys(have) as ImageType[];
+    if (!o.languages.includes(lang)) {
+      if (types.length) {
+        issues.push({ level: 'warning', code: 'images-ignored', field: 'images', lang,
+          message: `graphics/play/${lang} is ignored: ${lang} is not one of the app languages` });
+      }
+      continue;
+    }
+    for (const type of types.filter((t) => !o.enabled.includes(t))) {
+      issues.push({ level: 'warning', code: 'images-ignored', field: `images.${type}`, lang,
+        message: `${imagePath(lang, type)} is ignored: ${type} is disabled for this app` });
+    }
+  }
   for (const lang of o.languages) {
     const have = repo[lang] ?? {};
     for (const type of o.enabled) {

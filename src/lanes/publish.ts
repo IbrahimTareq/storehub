@@ -5,7 +5,7 @@ import { checkPlayImages } from '../check/images.js';
 import { listReleases, loadApp, readLedger, writeLedger, writeRelease } from '../config/load.js';
 import type { AppConfig, LedgerBuild, ReleaseFile } from '../config/schema.js';
 import { readBrand } from '../content/brand.js';
-import { readRepoImages, selectImages } from '../content/images.js';
+import { hasPlayGraphics, readRepoImages, selectImages } from '../content/images.js';
 import { readPlayListings } from '../content/listing.js';
 import { readNotes } from '../content/notes.js';
 import { diffPlay, renderImagesMarkdown } from '../diff/diff.js';
@@ -125,15 +125,18 @@ export async function publishApp(
     }
   };
   const imageTypes = enabledImageTypes(app);
+  // No graphics/play folder: the app has not adopted store images, so images are left alone on Play.
+  const imagesSetUp = await hasPlayGraphics(appDir);
+  const imageIssues = await checkPlayImages(appDir, { languages: play.languages, defaultLanguage: play.defaultLanguage, enabled: imageTypes });
   refuseOnErrors([
     ...checkPlayContent({ listings, requiredLanguages: play.languages, brand, ...(pendingNotes ? { notes: pendingNotes } : {}) }),
-    ...(await checkPlayImages(appDir, { languages: play.languages, defaultLanguage: play.defaultLanguage, enabled: imageTypes })),
+    ...imageIssues,
   ]);
   // Only checked images are published: the configured languages and the enabled types.
-  const images = selectImages(await readRepoImages(appDir), play.languages, imageTypes);
+  const images = imagesSetUp ? selectImages(await readRepoImages(appDir), play.languages, imageTypes) : {};
 
   // 2. Build the whole plan from the live state.
-  const live = await readLiveState(deps.play, ['production'], { images: imageTypes });
+  const live = await readLiveState(deps.play, ['production'], imagesSetUp ? { images: imageTypes } : {});
   const production = live.tracks.production ?? [];
   // F2: never two releases under one version. The pending build itself may already be live (a re-run records it).
   if (pending && production.some((r) => !r.versionCodes.includes(pending.buildNumber) && namesVersion(r, pending.version))) {
@@ -157,6 +160,7 @@ export async function publishApp(
   if (diff.liveOnlyLanguages.length > 0) {
     bullets.push(`Live on Play but not in the repo, left alone: ${diff.liveOnlyLanguages.join(', ')}`);
   }
+  for (const i of imageIssues) if (i.level === 'warning') bullets.push(`${i.message} (${i.code})`);
 
   const alreadyLive = pending !== undefined && production.some((r) => r.versionCodes.includes(pending.buildNumber));
   const promoting = pending !== undefined && !alreadyLive;

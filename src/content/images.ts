@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { safeSegment } from '../config/load.js';
 import type { ImageType, Lang } from '../types.js';
@@ -24,6 +24,16 @@ async function read(path: string): Promise<RepoImage | undefined> {
     return { path, sha256: createHash('sha256').update(await readFile(path)).digest('hex') };
   } catch (e) {
     if (missing(e)) return undefined;
+    throw e;
+  }
+}
+
+/** Whether the app has adopted store images: `graphics/play/` exists, even empty. */
+export async function hasPlayGraphics(appDir: string): Promise<boolean> {
+  try {
+    return (await stat(graphicsDir(appDir))).isDirectory();
+  } catch (e) {
+    if (missing(e)) return false;
     throw e;
   }
 }

@@ -146,6 +146,47 @@ describe('checkPlayImages', () => {
   });
 });
 
+describe('checkPlayImages before visuals are set up', () => {
+  const NOT_SET_UP = {
+    level: 'warning', code: 'images-not-set-up', field: 'images', message: 'No store images in the hub yet; images are left as they are on Play.',
+  };
+
+  it('gives only the not-set-up warning when graphics/play does not exist', async () => {
+    expect(await run()).toEqual([NOT_SET_UP]);
+  });
+
+  it('applies the full rules as soon as graphics/play exists, even empty', async () => {
+    await mkdir(join(dir, 'graphics', 'play'), { recursive: true });
+    expect((await run()).map((i) => i.code)).toEqual(['image-missing', 'image-missing', 'image-missing']);
+  });
+
+  it('still refuses a default language with only screenshots', async () => {
+    await shots('en-US', 2);
+    const issues = await run();
+    expect(issues.filter((i) => i.level === 'error').map((i) => i.field)).toEqual(['images.featureGraphic', 'images.icon']);
+  });
+});
+
+describe('checkPlayImages ignored images', () => {
+  it('warns about a language folder outside the configured languages', async () => {
+    await full('en-US');
+    await put('ar', 'icon.png', await makePng(512, 512));
+    expect(await run()).toEqual([
+      { level: 'warning', code: 'images-ignored', field: 'images', lang: 'ar', message: 'graphics/play/ar is ignored: ar is not one of the app languages' },
+    ]);
+  });
+
+  it('warns about images of a disabled type, naming the path', async () => {
+    await full('en-US');
+    expect(await run(['en-US'], ['phoneScreenshots', 'icon'])).toEqual([
+      {
+        level: 'warning', code: 'images-ignored', field: 'images.featureGraphic', lang: 'en-US',
+        message: 'graphics/play/en-US/featureGraphic.png is ignored: featureGraphic is disabled for this app',
+      },
+    ]);
+  });
+});
+
 describe('readRepoImages', () => {
   it('returns {} when graphics/play is missing', async () => {
     expect(await readRepoImages(dir)).toEqual({});
