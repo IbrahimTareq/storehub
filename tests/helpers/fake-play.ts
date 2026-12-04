@@ -9,6 +9,8 @@ export type FakeInitial = Omit<PlayLiveState, 'images'> & {
 export interface FakeReq { method: string; path: string; callIndex: number; query: Record<string, string>; headers: Record<string, string> }
 export interface FakePlayOpts {
   failOn?: (req: FakeReq) => { status: number; body?: unknown } | undefined;
+  /** The sha256 Play reports for an upload, e.g. to model Play re-encoding the image; defaults to the bytes' hash. */
+  uploadSha256?: (req: FakeReq, sha256: string) => string;
 }
 export interface FakePlay {
   fetch: typeof fetch;
@@ -95,7 +97,8 @@ export function createFakePlay(initial: FakeInitial, opts: FakePlayOpts = {}): F
       if (!edit) return notFound(`edit ${up[3]}`);
       if (method !== 'POST') return notFound(path);
       const raw = init?.body as Buffer | Uint8Array | undefined;
-      const img = fill({ bytes: Buffer.from(raw ?? []) });
+      const bytes = Buffer.from(raw ?? []);
+      const img = fill({ bytes, ...(opts.uploadSha256 ? { sha256: opts.uploadSha256(req, sha256(bytes)) } : {}) });
       const lang = decodeURIComponent(up[4]!), type = decodeURIComponent(up[5]!) as ImageType;
       const byLang = ((edit.images ??= {})[lang] ??= {});
       (byLang[type] ??= []).push(img);

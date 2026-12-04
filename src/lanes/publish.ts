@@ -210,6 +210,9 @@ export async function publishApp(
   // 3. One edit for everything (applyPlan opens none for an empty plan).
   const storeUnchanged = plan.listings.length === 0 && plan.trackUpdates.length === 0 && plan.images.length === 0;
   const result = await applyPlan(deps.play, plan, { dryRun: o.dryRun });
+  for (const m of result.hashMismatches) {
+    bullets.push(`Play stored a different hash for ${m.lang} ${m.type} #${m.index + 1}; it will be re-uploaded on every publish until this is resolved.`);
+  }
   const head = storeUnchanged
     ? alreadyLive
       ? o.dryRun

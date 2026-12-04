@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 import type { RepoImages } from '../content/images.js';
@@ -40,13 +41,20 @@ export function planImages(diff: PlayDiff, repo: RepoImages): PublishPlan['image
   });
 }
 
+/**
+ * An upload Play stored with a different sha256 than the local file's (Play re-encoded it, or reported no
+ * hash). The diff compares hashes, so such an image looks changed again on every publish. `index` is 0-based.
+ */
+export interface HashMismatch { lang: Lang; type: ImageType; index: number; local: string; play: string }
+
 export async function applyPlan(
   play: PlayClient,
   plan: PublishPlan,
   o: { dryRun: boolean },
-): Promise<{ committed: boolean; editId: string }> {
+): Promise<{ committed: boolean; editId: string; hashMismatches: HashMismatch[] }> {
+  const hashMismatches: HashMismatch[] = [];
   if (plan.listings.length === 0 && plan.trackUpdates.length === 0 && plan.images.length === 0) {
-    return { committed: false, editId: '' };
+    return { committed: false, editId: '', hashMismatches };
   }
   const id = await play.openEdit();
   let deleting = false;
@@ -55,17 +63,23 @@ export async function applyPlan(
     // After the listings, so a new language's listing exists before its images.
     for (const { lang, type, files } of plan.images) {
       await play.deleteAllImages(id, lang, type);
-      for (const f of files) await play.uploadImage(id, lang, type, await readFile(f), contentType(f));
+      for (const [index, f] of files.entries()) {
+        const bytes = await readFile(f);
+        const stored = await play.uploadImage(id, lang, type, bytes, contentType(f));
+        const local = createHash('sha256').update(bytes).digest('hex');
+        const playSha = stored.sha256 ?? '';
+        if (!playSha || playSha.toLowerCase() !== local) hashMismatches.push({ lang, type, index, local, play: playSha });
+      }
     }
     for (const { track, releases } of plan.trackUpdates) await play.putTrack(id, track, releases);
     await play.validateEdit(id);
     if (o.dryRun) {
       deleting = true;
       await play.deleteEdit(id);
-      return { committed: false, editId: id };
+      return { committed: false, editId: id, hashMismatches };
     }
     await play.commitEdit(id, { changesNotSentForReview: plan.changesNotSentForReview });
-    return { committed: true, editId: id };
+    return { committed: true, editId: id, hashMismatches };
   } catch (e) {
     if (!deleting) {
       try {

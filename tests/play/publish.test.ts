@@ -108,7 +108,7 @@ describe('applyPlan', () => {
   it('does not open an edit for an empty plan', async () => {
     const { fake, play } = setup();
     const r = await applyPlan(play, { listings: [], trackUpdates: [], images: [], changesNotSentForReview: false }, { dryRun: false });
-    expect(r).toEqual({ committed: false, editId: '' });
+    expect(r).toEqual({ committed: false, editId: '', hashMismatches: [] });
     expect(fake.editsOpened).toBe(0);
   });
 });
@@ -207,6 +207,26 @@ describe('applyPlan with images', () => {
     expect(fake.validateCalls).toBe(1);
     expect(fake.editsCommitted).toBe(0);
     expect(fake.committed()).toEqual(before);
+  });
+
+  it('reports no hash mismatches when Play stores the uploaded bytes as sent', async () => {
+    const { play, imgPlan } = await imageSetup();
+    expect((await applyPlan(play, imgPlan, { dryRun: false })).hashMismatches).toEqual([]);
+    expect((await applyPlan(play, { listings: [], trackUpdates: [], images: [], changesNotSentForReview: false }, { dryRun: false })).hashMismatches).toEqual([]);
+  });
+
+  it('reports each upload whose Play sha256 differs from the local file, dry run included', async () => {
+    let n = 0;
+    const { play, imgPlan, shots } = await imageSetup({ uploadSha256: (_q, h) => (++n === 2 ? 'reencoded' : h) });
+    const r = await applyPlan(play, imgPlan, { dryRun: true });
+    expect(r.hashMismatches).toEqual([{ lang: 'en-US', type: 'phoneScreenshots', index: 1, local: sha(shots[1]!), play: 'reencoded' }]);
+  });
+
+  it('treats an empty Play sha256 as a mismatch', async () => {
+    const { play, imgPlan, shots } = await imageSetup();
+    const blank = { ...play, uploadImage: async (...a: Parameters<typeof play.uploadImage>) => ({ ...(await play.uploadImage(...a)), sha256: '' }) };
+    const r = await applyPlan(blank, imgPlan, { dryRun: false });
+    expect(r.hashMismatches.map((m) => [m.index, m.local, m.play])).toEqual(shots.map((b, i) => [i, sha(b), '']));
   });
 
   it('refuses a file type it cannot name, and deletes the edit', async () => {

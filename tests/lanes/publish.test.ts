@@ -12,7 +12,7 @@ import { createPlayClient } from '../../src/play/client.js';
 import type { PlayListings, ReleaseNotes, TrackRelease } from '../../src/types.js';
 import { createFakeGitHubClient } from '../helpers/fake-github.js';
 import { FakeModel } from '../helpers/fake-model.js';
-import { createFakePlay } from '../helpers/fake-play.js';
+import { createFakePlay, type FakePlayOpts } from '../helpers/fake-play.js';
 import { liveImages, validImages, writeImages, type ImageSet } from '../helpers/images.js';
 
 const hub: HubConfig = { hubRepo: 'bisicos/store-hub', ai: { provider: 'anthropic', models: { draft: 'd', classify: 'c' } } };
@@ -48,6 +48,7 @@ interface SetupOpts {
   images?: ImageSet | null;
   /** Live en-US images; defaults to the repo's. */
   liveImgs?: ImageSet;
+  playOpts?: FakePlayOpts;
 }
 
 async function setup(o: SetupOpts = {}) {
@@ -67,7 +68,7 @@ async function setup(o: SetupOpts = {}) {
     listings: o.liveListings ? o.liveListings(repoListings) : repoListings,
     tracks: production === null ? {} : { production },
     images: { 'en-US': liveImages(o.liveImgs ?? images) },
-  });
+  }, o.playOpts);
   const appJson = o.appJson === undefined ? APP_JSON : o.appJson;
   const github = createFakeGitHubClient({
     commits: { 'bisicos/muazzin': commits },
@@ -473,6 +474,17 @@ describe('publishApp', () => {
       expect(uploads(s.fake)).toHaveLength(3);
       expect(s.fake.committed()).toEqual(before);
       expect(r.summary.split('\n')[0]).toBe('Dry run for muazzin: validated edit, nothing committed.');
+    });
+
+    it('adds a bullet per upload Play stored with a different hash, in a dry run too', async () => {
+      const set = await validImages(3);
+      for (const dryRun of [true, false]) {
+        let n = 0;
+        const s = await setup({ images: set, liveImgs: { ...set, phoneScreenshots: [] }, playOpts: { uploadSha256: (_q, h) => (++n === 3 ? 'reencoded' : h) } });
+        const r = await publishApp(s.deps, { appId: 'muazzin', dryRun });
+        const lines = r.summary.split('\n').filter((l) => l.includes('Play stored a different hash'));
+        expect(lines).toEqual(['- Play stored a different hash for en-US phoneScreenshots #3; it will be re-uploaded on every publish until this is resolved.']);
+      }
     });
 
     it('never touches a live type that has no local folder, nor a disabled type', async () => {
