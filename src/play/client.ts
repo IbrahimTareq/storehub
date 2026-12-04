@@ -28,6 +28,29 @@ export interface PlayClient {
   listImages(id: string, lang: Lang, type: ImageType): Promise<LiveImage[]>;
   uploadImage(id: string, lang: Lang, type: ImageType, bytes: Buffer, contentType: 'image/png' | 'image/jpeg'): Promise<LiveImage>;
   deleteAllImages(id: string, lang: Lang, type: ImageType): Promise<void>;
+  /**
+   * The bytes of a live image URL from `listImages`. The images are public, so no credentials are sent; only
+   * Play image hosts are fetched, redirects are refused, and bodies over MAX_IMAGE_BYTES are aborted.
+   */
+  fetchImageBytes(url: string): Promise<{ bytes: Buffer; contentType: string }>;
+}
+
+/** Live image bytes over this size are refused. */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Whether `url` is an https URL on a Play image host (`play-lh.googleusercontent.com` or
+ * `lh<digits>.googleusercontent.com`, no userinfo or port): the only place live image bytes are fetched from.
+ */
+export function isGoogleImageUrl(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.protocol === 'https:' && !u.username && !u.password && !u.port &&
+    (u.hostname === 'play-lh.googleusercontent.com' || /^lh\d+\.googleusercontent\.com$/.test(u.hostname));
 }
 
 interface ApiImage { id?: string; sha256?: string; url?: string }
@@ -187,5 +210,38 @@ export function createPlayClient(o: {
       return imageFromApi(image);
     },
     async deleteAllImages(id, lang, type) { await call('DELETE', imgPath(id, lang, type)); },
+    async fetchImageBytes(url) {
+      if (!isGoogleImageUrl(url)) throw new Error('Refusing to fetch an image from a non-Google host');
+      const endpoint = new URL(url).pathname;
+      const tooLarge = () => new PlayApiError(413, endpoint, `Play image GET ${endpoint} is over ${MAX_IMAGE_BYTES} bytes`);
+      const res = await doFetch(url, { method: 'GET', redirect: 'error' });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new PlayApiError(res.status, endpoint, `Play image GET ${endpoint} failed: ${res.status}`);
+      }
+      if (Number(res.headers.get('content-length')) > MAX_IMAGE_BYTES) {
+        await res.body?.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      const reader = res.body?.getReader();
+      if (reader) {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > MAX_IMAGE_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw tooLarge();
+          }
+          chunks.push(value);
+        }
+      }
+      return {
+        bytes: Buffer.concat(chunks),
+        contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+      };
+    },
   };
 }

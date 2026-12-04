@@ -44,10 +44,11 @@ export interface DashboardData {
   apps: AppView[];
 }
 
-const cacheRoot = () => process.env.STOREHUB_CACHE_DIR || join(homedir(), '.cache', 'storehub');
+export const cacheRoot = () => process.env.STOREHUB_CACHE_DIR || join(homedir(), '.cache', 'storehub');
 const cachePath = (appId: string) => join(cacheRoot(), 'live', `${safeSegment('appId', appId)}.json`);
 
-async function readCache(appId: string): Promise<{ fetchedAt: string; state: PlayLiveState } | null> {
+/** The cached live state for an app, or null when there is none or it is invalid. Never reads Play. */
+export async function readCache(appId: string): Promise<{ fetchedAt: string; state: PlayLiveState } | null> {
   try {
     const v = JSON.parse(await readFile(cachePath(appId), 'utf8'));
     const ok = v && typeof v.fetchedAt === 'string' && v.state && typeof v.state === 'object' && v.state.listings && typeof v.state.listings === 'object';

@@ -193,4 +193,71 @@ describe('play client', () => {
       expect((err as Error).message).not.toContain(Buffer.from('SECRET-BYTES').toString('base64'));
     });
   });
+  describe('fetchImageBytes', () => {
+    const imageClient = (handler: (url: string, init?: RequestInit) => Response) => {
+      const seen: { url: string; auth: string | null; redirect?: RequestRedirect }[] = [];
+      const client = createPlayClient({
+        serviceAccountJson: '{}', packageName: 'com.x.app', getAccessToken: async () => 'SECRET-TOKEN-123',
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          seen.push({ url, auth: new Headers(init?.headers).get('authorization'), ...(init?.redirect ? { redirect: init.redirect } : {}) });
+          return handler(url, init);
+        }) as typeof fetch,
+      });
+      return { client, seen };
+    };
+
+    it('fetches a Play image without credentials and without following redirects', async () => {
+      const { client, seen } = imageClient(() => new Response(Buffer.from('PNGBYTES'), { headers: { 'content-type': 'image/png' } }));
+      const r = await client.fetchImageBytes('https://play-lh.googleusercontent.com/abc');
+      expect(r.bytes.toString()).toBe('PNGBYTES');
+      expect(r.contentType).toBe('image/png');
+      expect(seen).toEqual([{ url: 'https://play-lh.googleusercontent.com/abc', auth: null, redirect: 'error' }]);
+    });
+
+    it('refuses non-https and non-Google hosts without sending the token', async () => {
+      const { client, seen } = imageClient(() => new Response('x'));
+      for (const url of [
+        'http://play-lh.googleusercontent.com/abc',
+        'https://evil.test/abc',
+        'https://googleusercontent.com.evil.test/abc',
+        'https://evilgoogleusercontent.com/abc',
+        'https://evil.googleusercontent.com/abc',
+        'https://lh3x.googleusercontent.com/abc',
+        'https://lh3.googleusercontent.com.evil.test/abc',
+        'https://user@play-lh.googleusercontent.com/abc',
+        'https://play-lh.googleusercontent.com:8443/abc',
+        'not a url',
+      ]) {
+        await expect(client.fetchImageBytes(url)).rejects.toThrow('Refusing to fetch an image from a non-Google host');
+      }
+      expect(seen).toEqual([]);
+    });
+
+    it('accepts lh<digits>.googleusercontent.com hosts', async () => {
+      const { client } = imageClient(() => new Response(Buffer.from('J'), { headers: { 'content-type': 'image/jpeg' } }));
+      expect((await client.fetchImageBytes('https://lh3.googleusercontent.com/x')).contentType).toBe('image/jpeg');
+    });
+
+    it('aborts bodies over 10 MB, streamed or declared', async () => {
+      let cancelled = false;
+      const big = new ReadableStream<Uint8Array>({
+        pull(c) { c.enqueue(new Uint8Array(1024 * 1024)); },
+        cancel() { cancelled = true; },
+      });
+      const streamed = imageClient(() => new Response(big, { headers: { 'content-type': 'image/png' } }));
+      await expect(streamed.client.fetchImageBytes('https://play-lh.googleusercontent.com/big')).rejects.toThrow(/over 10485760 bytes/);
+      expect(cancelled).toBe(true);
+      const declared = imageClient(() => new Response('x', { headers: { 'content-length': String(11 * 1024 * 1024) } }));
+      await expect(declared.client.fetchImageBytes('https://play-lh.googleusercontent.com/big')).rejects.toThrow(PlayApiError);
+    });
+
+    it('a failed fetch throws PlayApiError naming the status, never the token or query', async () => {
+      const { client } = imageClient(() => new Response('denied SECRET-TOKEN-123', { status: 403 }));
+      const err = await client.fetchImageBytes('https://play-lh.googleusercontent.com/abc?sig=QSECRET').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlayApiError);
+      expect((err as PlayApiError).status).toBe(403);
+      expect((err as Error).message).toBe('Play image GET /abc failed: 403');
+    });
+  });
 });
