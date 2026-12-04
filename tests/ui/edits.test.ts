@@ -93,8 +93,9 @@ describe('createEditPr', () => {
     expect(status.args).toContain('apps/muazzin/listing');
     expect(status.args).not.toContain('apps/muazzin/state');
     const add = calls.find((c) => c.args[0] === 'add')!;
-    expect(add.args).toEqual(['add', '--', LISTING, 'apps/muazzin/graphics/play/en-US/phone shot.png', 'apps/muazzin/listing/old.txt', 'brand/brand.md']);
-    expect(r.files).toEqual(add.args.slice(2));
+    expect(calls.find((c) => c.args[0] === 'commit')!.args.slice(-(add.args.length - 3) - 2)).toEqual(['--only', '--', ...r.files]);
+    expect(add.args).toEqual(['add', '-A', '--', LISTING, 'apps/muazzin/graphics/play/en-US/phone shot.png', 'apps/muazzin/listing/old.txt', 'brand/brand.md']);
+    expect(r.files).toEqual(add.args.slice(3));
   });
 
   it('refuses when nothing changed', async () => {
@@ -122,11 +123,12 @@ describe('createEditPr', () => {
       'git rev-parse --abbrev-ref HEAD',
       'git fetch origin',
       'git rev-list --count HEAD..origin/main',
+      'git diff --cached --name-only',
       expect.stringMatching(/^git status --porcelain /),
       'gh auth status',
       'git checkout -b storehub/edit-muazzin-20261203-040506',
-      `git add -- ${LISTING}`,
-      'git commit -m chore(muazzin): edit store listing',
+      `git add -A -- ${LISTING}`,
+      `git commit -m chore(muazzin): edit store listing --only -- ${LISTING}`,
       'git push -u origin storehub/edit-muazzin-20261203-040506',
       'gh pr create --base main --head storehub/edit-muazzin-20261203-040506 --title Edit Muazzin store listing --body-file -',
       'git checkout main',
@@ -150,6 +152,57 @@ describe('createEditPr', () => {
     const err = await createEditPr(d, 'muazzin', now).catch((e: Error) => e);
     expect((err as Error).message).toMatch(/push.*rejected/);
     expect((err as Error).message).toMatch(/checkout main.*dirty/);
+  });
+});
+
+describe('createEditPr safeguards', () => {
+  it('refuses when other paths are already staged, before branching', async () => {
+    const { d, calls } = await setup((c) => (joined(c) === 'git diff --cached --name-only' ? { stdout: `${LISTING}\napps/muazzin/state/ledger.yml\n` } : undefined));
+    await expect(createEditPr(d, 'muazzin', now)).rejects.toThrow('You have staged changes outside the store listing: apps/muazzin/state/ledger.yml. Unstage them first.');
+    expect(calls.some((c) => c.args[0] === 'checkout')).toBe(false);
+  });
+
+  it('tells where the edits are when push fails after the commit', async () => {
+    const { d } = await setup((c) => (c.args[0] === 'push' ? { code: 1, stderr: 'rejected' } : undefined));
+    const err = (await createEditPr(d, 'muazzin', now).catch((e: Error) => e)) as Error;
+    expect(err.message).toContain('Your edits are committed on branch storehub/edit-muazzin-20261203-040506');
+    expect(err.message).toContain('git push -u origin storehub/edit-muazzin-20261203-040506');
+  });
+
+  it('does not stage dotdot or dash paths', async () => {
+    const { d, calls } = await setup((c) => (joined(c).startsWith('git status') ? { stdout: ` M apps/muazzin/listing/../state/x\n M -brand\n M ${LISTING}\n` } : undefined));
+    await createEditPr(d, 'muazzin', now);
+    expect(calls.find((c) => c.args[0] === 'add')!.args).toEqual(['add', '-A', '--', LISTING]);
+  });
+
+  it('rejects a non-numeric rev-list', async () => {
+    const { d } = await setup((c) => (joined(c) === 'git rev-list --count HEAD..origin/main' ? { stdout: 'fatal\n' } : undefined));
+    await expect(createEditPr(d, 'muazzin', now)).rejects.toThrow('Could not compare with origin.');
+  });
+
+  it('asks to install gh when it is missing', async () => {
+    const { d } = await setup((c) => {
+      if (c.cmd === 'gh') throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+      return undefined;
+    });
+    await expect(createEditPr(d, 'muazzin', now)).rejects.toThrow('Install the GitHub CLI (gh) first.');
+  });
+
+  it('pipes the no-cache body, and the rendered diff when a cache exists', async () => {
+    const a = await setup();
+    await createEditPr(a.d, 'muazzin', now);
+    expect(a.calls.find((c) => c.cmd === 'gh' && c.args[0] === 'pr')!.opts!.input).toContain('No cached live state');
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    await mkdir(join(cache, 'live'), { recursive: true });
+    await writeFile(join(cache, 'live', 'muazzin.json'), JSON.stringify({
+      fetchedAt: '2026-12-01T00:00:00Z',
+      state: { details: { defaultLanguage: 'en-US' }, listings: { 'en-US': { title: 'Old', shortDescription: 's', fullDescription: 'f' } }, tracks: {} },
+    }));
+    const b = await setup();
+    await createEditPr(b.d, 'muazzin', now);
+    const body = b.calls.find((c) => c.cmd === 'gh' && c.args[0] === 'pr')!.opts!.input!;
+    expect(body).toContain('## Play listing changes for muazzin');
+    expect(body).toContain(LISTING);
   });
 });
 

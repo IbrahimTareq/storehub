@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { enabledImageTypes } from '../brand/kit.js';
 import type { CliDeps } from '../cli/deps.js';
+import type { RunResult } from '../cli/run.js';
 import { CliRefusal } from '../cli/output.js';
 import { checkPlayContent } from '../check/check.js';
 import { loadApp, loadHub } from '../config/load.js';
@@ -42,7 +43,8 @@ function allowedPaths(appId: string): string[] {
   ];
 }
 
-const isAllowed = (path: string, allowed: string[]) => allowed.some((a) => path === a || path.startsWith(`${a}/`));
+const isAllowed = (path: string, allowed: string[]) =>
+  !path.startsWith('-') && !path.split('/').includes('..') && allowed.some((a) => path === a || path.startsWith(`${a}/`));
 
 /** Undoes git's C-style quoting of a porcelain path (quotes, escapes, octal bytes). */
 function unquote(s: string): string {
@@ -114,15 +116,28 @@ export async function createEditPr(d: CliDeps, appId: string, now: () => Date): 
   if (fetched.code !== 0) throw new Error(`git fetch failed: ${fetched.stderr.trim().split('\n').at(-1) ?? ''}`);
   const behind = await git(['rev-list', '--count', 'HEAD..origin/main']);
   if (behind.code !== 0) throw new Error(`git rev-list failed: ${behind.stderr.trim().split('\n').at(-1) ?? ''}`);
+  if (!/^\d+$/.test(behind.stdout.trim())) throw new Error('Could not compare with origin.');
   if (Number(behind.stdout.trim()) > 0) throw new CliRefusal('Your hub is behind origin; pull first.');
 
   const allowed = allowedPaths(app.id);
+  const staged = await git(['diff', '--cached', '--name-only']);
+  if (staged.code !== 0) throw new Error(`git diff failed: ${staged.stderr.trim().split('\n').at(-1) ?? ''}`);
+  const outside = staged.stdout.split('\n').filter(Boolean).map(unquote).filter((p) => !isAllowed(p, allowed));
+  if (outside.length > 0) throw new CliRefusal(`You have staged changes outside the store listing: ${outside.join(', ')}. Unstage them first.`);
+
   const status = await git(['status', '--porcelain', '--untracked-files=all', '--', ...allowed]);
   if (status.code !== 0) throw new Error(`git status failed: ${status.stderr.trim().split('\n').at(-1) ?? ''}`);
   const files = porcelainPaths(status.stdout, allowed);
   if (files.length === 0) throw new CliRefusal('No changes to propose.');
 
-  if ((await d.run('gh', ['auth', 'status'], { cwd })).code !== 0) throw new CliRefusal('Sign in with gh auth login first.');
+  let auth: RunResult;
+  try {
+    auth = await d.run('gh', ['auth', 'status'], { cwd });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new CliRefusal('Install the GitHub CLI (gh) first.');
+    throw e;
+  }
+  if (auth.code !== 0) throw new CliRefusal('Sign in with gh auth login first.');
 
   const branch = `storehub/edit-${app.id}-${stamp(now())}`;
   const body = await prBody(d, app.id, branch, files);
@@ -130,10 +145,13 @@ export async function createEditPr(d: CliDeps, appId: string, now: () => Date): 
   const checkout = await git(['checkout', '-b', branch]);
   if (checkout.code !== 0) throw new Error(`git checkout -b failed: ${checkout.stderr.trim().split('\n').at(-1) ?? ''}`);
 
-  const step = async (name: string, cmd: string, args: string[], input?: string) => {
+  const step = async (name: string, cmd: string, args: string[], input?: string, committed = false) => {
     const r = await d.run(cmd, args, { cwd, ...(input !== undefined ? { input } : {}) });
     if (r.code !== 0) {
       let message = `Create PR failed at ${name}: ${r.stderr.trim().split('\n').at(-1) ?? ''}`.trimEnd();
+      if (committed) {
+        message += `. Your edits are committed on branch ${branch}; run "git push -u origin ${branch}" then open a PR, or "git checkout ${branch}" to keep editing.`;
+      }
       const back = await git(['checkout', 'main']);
       if (back.code !== 0) message += `. Also, git checkout main failed: ${back.stderr.trim().split('\n').at(-1) ?? ''}`;
       throw new Error(message);
@@ -141,10 +159,10 @@ export async function createEditPr(d: CliDeps, appId: string, now: () => Date): 
     return r;
   };
 
-  await step('git add', 'git', ['add', '--', ...files]);
-  await step('git commit', 'git', ['commit', '-m', `chore(${app.id}): edit store listing`]);
-  await step('git push', 'git', ['push', '-u', 'origin', branch]);
-  const pr = await step('gh pr create', 'gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', `Edit ${app.name} store listing`, '--body-file', '-'], body);
+  await step('git add', 'git', ['add', '-A', '--', ...files]);
+  await step('git commit', 'git', ['commit', '-m', `chore(${app.id}): edit store listing`, '--only', '--', ...files]);
+  await step('git push', 'git', ['push', '-u', 'origin', branch], undefined, true);
+  const pr = await step('gh pr create', 'gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', `Edit ${app.name} store listing`, '--body-file', '-'], body, true);
   const url = pr.stdout.trim().split('\n').filter(Boolean).at(-1) ?? '';
   const back = await git(['checkout', 'main']);
   if (back.code !== 0) {
