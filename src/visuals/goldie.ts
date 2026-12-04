@@ -37,6 +37,38 @@ function sceneLayoutsOf(v: unknown): Record<string, string> {
   return isStrRecord(v) ? v : {};
 }
 
+/**
+ * The theme and per-scene layouts a generated config carries: brand tokens, then
+ * goldie.yml + goldie.override.yml (`kit.goldie`), then the residual design file.
+ */
+function effectiveTheme(kit: BrandKit, designIn: unknown): { theme: Obj; sceneLayouts: Record<string, string> } {
+  const { colors, fonts } = kit.tokens;
+  const { sceneLayouts: kitLayouts, ...goldieRest } = kit.goldie as Obj;
+  const design = isObj(designIn) ? designIn : {};
+
+  const fontFiles: { family: string; files: Record<string, string> }[] = [];
+  for (const f of kit.fontFiles) {
+    let entry = fontFiles.find((e) => e.family === f.family);
+    if (!entry) fontFiles.push((entry = { family: f.family, files: {} }));
+    entry.files[f.weight] = f.path;
+  }
+
+  const theme: Obj = {
+    background: kit.goldie.background ?? colors.background,
+    headlineColor: kit.goldie.headlineColor ?? colors.text,
+    subheadColor: kit.goldie.subheadColor ?? colors.text,
+    fontFamily: fonts.heading.family,
+    fontFiles,
+    ...THEME_DEFAULTS,
+    ...goldieRest,
+  };
+  for (const k of ['background', 'fontFamily', 'template', 'layout'] as const) {
+    if (typeof design[k] === 'string') theme[k] = design[k];
+  }
+  if (typeof design.screenOnly === 'boolean') theme.screenOnly = design.screenOnly;
+  return { theme, sceneLayouts: { ...sceneLayoutsOf(kitLayouts), ...sceneLayoutsOf(design.sceneLayouts) } };
+}
+
 export function buildGoldieConfig(o: {
   app: AppConfig;
   kit: BrandKit;
@@ -48,47 +80,20 @@ export function buildGoldieConfig(o: {
   languages: Lang[];
   design?: unknown;
 }): string {
-  const { colors, fonts } = o.kit.tokens;
-  const { sceneLayouts: kitLayouts, ...goldieRest } = o.kit.goldie as Obj;
   const design = isObj(o.design) ? o.design : {};
+  const { theme, sceneLayouts } = effectiveTheme(o.kit, design);
 
-  const fontFiles: { family: string; files: Record<string, string> }[] = [];
-  for (const f of o.kit.fontFiles) {
-    let entry = fontFiles.find((e) => e.family === f.family);
-    if (!entry) fontFiles.push((entry = { family: f.family, files: {} }));
-    entry.files[f.weight] = f.path;
-  }
-
-  const theme: Obj = {
-    background: o.kit.goldie.background ?? colors.background,
-    headlineColor: o.kit.goldie.headlineColor ?? colors.text,
-    subheadColor: o.kit.goldie.subheadColor ?? colors.text,
-    fontFamily: fonts.heading.family,
-    fontFiles,
-    ...THEME_DEFAULTS,
-    ...goldieRest,
-  };
-  for (const k of ['background', 'fontFamily', 'template', 'layout'] as const) {
-    if (typeof design[k] === 'string') theme[k] = design[k];
-  }
-  if (typeof design.screenOnly === 'boolean') theme.screenOnly = design.screenOnly;
-
-  const layouts = { ...sceneLayoutsOf(kitLayouts), ...sceneLayoutsOf(design.sceneLayouts) };
   const scenes: Obj[] = o.scenes.scenes.map((s) => {
-    const entries = o.languages.map((lang) => [lang, o.captions[lang]?.captions.find((c) => c.id === s.id)] as const);
-    const headline: Record<string, string> = {};
-    for (const [lang, c] of entries) if (c) headline[lang] = c.headline;
+    const entries = o.languages.map((lang) => {
+      const c = o.captions[lang]?.captions.find((e) => e.id === s.id);
+      if (!c || c.headline.trim() === '') throw new Error(`Missing caption for scene ${s.id} in ${lang}.`);
+      return [lang, c] as const;
+    });
+    const headline = Object.fromEntries(entries.map(([lang, c]) => [lang, c.headline]));
     // Goldie's renderer throws on a subhead map missing a locale, so a scene with any subhead gets one per locale.
-    const hasSubhead = entries.some(([, c]) => c?.subhead);
-    const subhead = hasSubhead ? Object.fromEntries(entries.map(([lang, c]) => [lang, c?.subhead ?? ''])) : undefined;
-    return {
-      kind: 'screenshot',
-      id: s.id,
-      flow: s.flow,
-      headline,
-      ...(subhead ? { subhead } : {}),
-      ...(layouts[s.id] ? { layout: layouts[s.id] } : {}),
-    };
+    const hasSubhead = entries.some(([, c]) => c.subhead);
+    const subhead = hasSubhead ? Object.fromEntries(entries.map(([lang, c]) => [lang, c.subhead ?? ''])) : undefined;
+    return { kind: 'screenshot', id: s.id, flow: s.flow, headline, ...(subhead ? { subhead } : {}) };
   });
   if (o.app.visuals.play.screenshots.previewVideo) {
     scenes.push({ kind: 'preview', id: PREVIEW_SCENE_ID, segments: o.scenes.scenes.map((s) => ({ id: s.id, flow: s.flow })) });
@@ -110,6 +115,8 @@ export function buildGoldieConfig(o: {
     appearance: 'light',
     frame,
     theme,
+    // Kept out of scene.layout, as Goldie keeps the studio's: a baked scene.layout outranks later template choices.
+    ...(Object.keys(sceneLayouts).length > 0 ? { sceneLayouts } : {}),
     // Cosmetic, studio only.
     store: {
       name: o.app.name,
@@ -225,16 +232,28 @@ function reorder<T>(items: T[], idOf: (t: T) => string | undefined, order: strin
   return [...items].sort((a, b) => (r(a) === r(b) ? items.indexOf(a) - items.indexOf(b) : r(a) - r(b)));
 }
 
+type SceneRef = { lang: Lang; id: string };
+
+/**
+ * `kit` is the brand kit the studio's config was generated from; with the
+ * residual apps/<id>/goldie.design.json it gives the theme Goldie started with,
+ * so only values the studio actually changed are pinned in goldie.override.yml.
+ */
 export async function applyStudioDesign(o: {
   appDir: string;
+  kit: BrandKit;
   design: unknown;
   scenes: Scenes;
   languages: Lang[];
-}): Promise<{ skippedLocked: { lang: Lang; id: string }[] }> {
+}): Promise<{ skippedLocked: SceneRef[]; skippedNoHeadline: SceneRef[] }> {
   if (!isObj(o.design)) throw new Error('goldie.design.json from the studio is not a JSON object.');
   const design = o.design;
   const sceneIds = new Set(o.scenes.scenes.map((s) => s.id));
-  const skippedLocked: { lang: Lang; id: string }[] = [];
+  const skippedLocked: SceneRef[] = [];
+  const skippedNoHeadline: SceneRef[] = [];
+  const restPath = join(o.appDir, 'goldie.design.json');
+  const priorRest = await readText(restPath);
+  const baseline = effectiveTheme(o.kit, priorRest === undefined ? {} : JSON.parse(priorRest));
 
   // Copy -> captions/<lang>.yml. Edited in place so comments, quoting and locked entries keep their bytes.
   const copy = isObj(design.copy) ? design.copy : {};
@@ -257,7 +276,9 @@ export async function applyStudioDesign(o: {
 
       const index = seq.items.findIndex((n) => isMap(n) && String(n.get('id')) === id);
       if (index === -1) {
-        seq.add(doc.createNode({ id, headline: '', ...edits }));
+        // A caption needs a headline; a subhead alone cannot start one.
+        if (typeof edits.headline === 'string') seq.add(doc.createNode({ id, ...edits }));
+        else skippedNoHeadline.push({ lang, id });
         continue;
       }
       const entry = seq.items[index];
@@ -285,22 +306,31 @@ export async function applyStudioDesign(o: {
     await saveDoc(path, before, doc);
   }
 
-  // Layout and theme keys -> goldie.override.yml, merged over what is there.
-  const themeEdits = THEME_KEYS.filter((k) => design[k] !== undefined);
-  if (themeEdits.length > 0) {
+  // Layout and theme keys -> goldie.override.yml, merged over what is there. Only real changes are
+  // pinned; per-scene layouts merge per scene id, so the studio never drops entries it did not save.
+  const themeEdits = THEME_KEYS.filter(
+    (k) => k !== 'sceneLayouts' && design[k] !== undefined && design[k] !== baseline.theme[k],
+  );
+  const layoutEdits = Object.entries(sceneLayoutsOf(design.sceneLayouts)).filter(
+    ([id, key]) => baseline.sceneLayouts[id] !== key,
+  );
+  if (themeEdits.length > 0 || layoutEdits.length > 0) {
     const path = join(o.appDir, 'goldie.override.yml');
     const before = await readText(path);
     const doc = before === undefined || before.trim() === '' ? new Document({}) : parseDocument(before);
     if (doc.errors.length > 0) throw new Error(`${path}: ${doc.errors[0]!.message}`);
     for (const k of themeEdits) doc.set(k, design[k]);
+    for (const [id, key] of layoutEdits) {
+      if (!isMap(doc.get('sceneLayouts'))) doc.set('sceneLayouts', doc.createNode({}));
+      doc.setIn(['sceneLayouts', id], key);
+    }
     await saveDoc(path, before, doc);
   }
 
-  // Everything else -> apps/<id>/goldie.design.json, verbatim.
+  // Everything else -> apps/<id>/goldie.design.json, verbatim; removed when nothing is left over.
   const rest = Object.fromEntries(Object.entries(design).filter(([k]) => !MAPPED_KEYS.has(k)));
-  const restPath = join(o.appDir, 'goldie.design.json');
   if (Object.keys(rest).length > 0) await writeFile(restPath, `${JSON.stringify(rest, null, 2)}\n`, 'utf8');
   else await rm(restPath, { force: true });
 
-  return { skippedLocked };
+  return { skippedLocked, skippedNoHeadline };
 }

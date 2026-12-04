@@ -122,10 +122,22 @@ describe('buildGoldieConfig', () => {
       flow: 'open-qibla',
       headline: { 'en-US': 'Find the qibla', ar: 'اتجاه القبلة' },
       subhead: { 'en-US': '', ar: 'بوصلة دقيقة' },
-      layout: 'hero',
     });
     expect(cfg.scenes[0].headline.ar).toBe('لا تفوتك صلاة');
     expect(cfg.scenes[2].subhead).toBeUndefined();
+  });
+
+  it('emits per-scene layouts as top-level sceneLayouts, never baked into scene.layout', async () => {
+    const cfg = await evaluate(build());
+    expect(cfg.sceneLayouts).toEqual({ qibla: 'hero' });
+    for (const s of cfg.scenes) expect(s.layout).toBeUndefined();
+  });
+
+  it('throws when a locale has no caption for a scene', () => {
+    const partial = { ...captions, ar: { captions: captions.ar!.captions.filter((c) => c.id !== 'times') } };
+    expect(() =>
+      buildGoldieConfig({ app, kit, appRepo: '/r', flowsDir: '/f', apkPath: '/a.apk', scenes, captions: partial, languages: ['en-US', 'ar'] }),
+    ).toThrow(/^Missing caption for scene times in ar\.$/);
   });
 
   it('adds a preview scene only when previewVideo is on', async () => {
@@ -158,7 +170,8 @@ describe('buildGoldieConfig', () => {
     const cfg = await evaluate(build({ frames: { 'iphone-6.9': '17-pro-blue' }, layout: 'tilt', sceneLayouts: { home: 'minimal' } }));
     expect(cfg.frame).toEqual({ variant: { 'iphone-6.9': '17-pro-blue' } });
     expect(cfg.theme.layout).toBe('tilt');
-    expect(cfg.scenes[0].layout).toBe('minimal');
+    expect(cfg.sceneLayouts).toEqual({ qibla: 'hero', home: 'minimal' });
+    expect(cfg.scenes[0].layout).toBeUndefined();
   });
 
   it('keeps hostile strings inert', async () => {
@@ -303,7 +316,7 @@ describe('applyStudioDesign', () => {
 
   it('keeps the locked home caption byte-identical, updates qibla and reports the skip', async () => {
     const appDir = await setup();
-    const res = await applyStudioDesign({ appDir, design, scenes, languages: ['en-US', 'ar'] });
+    const res = await applyStudioDesign({ appDir, kit, design, scenes, languages: ['en-US', 'ar'] });
 
     expect(res.skippedLocked).toEqual([{ lang: 'en-US', id: 'home' }]);
     const en = await readFile(join(appDir, 'screenshots', 'captions', 'en-US.yml'), 'utf8');
@@ -314,7 +327,7 @@ describe('applyStudioDesign', () => {
 
   it('writes order to scenes.yml, layout and theme keys to goldie.override.yml and the rest to goldie.design.json', async () => {
     const appDir = await setup();
-    await applyStudioDesign({ appDir, design, scenes, languages: ['en-US', 'ar'] });
+    await applyStudioDesign({ appDir, kit, design, scenes, languages: ['en-US', 'ar'] });
 
     const sc = parse(await readFile(join(appDir, 'screenshots', 'scenes.yml'), 'utf8'));
     expect(sc.scenes.map((s: any) => s.id)).toEqual(['qibla', 'home', 'times']);
@@ -342,6 +355,7 @@ describe('applyStudioDesign', () => {
     const appDir = await setup();
     const res = await applyStudioDesign({
       appDir,
+      kit,
       design: { copy: { home: { headline: { 'en-US': 'Never miss a prayer' } } }, order: ['home', 'qibla', 'times'] },
       scenes,
       languages: ['en-US', 'ar'],
@@ -352,8 +366,54 @@ describe('applyStudioDesign', () => {
     await expect(readFile(join(appDir, 'goldie.design.json'))).rejects.toThrow();
   });
 
+  it('merges studio scene layouts into the override per scene id', async () => {
+    const appDir = await setup();
+    await writeFile(join(appDir, 'goldie.override.yml'), 'sceneLayouts:\n  qibla: tilt\n');
+    const kitNow: BrandKit = { ...kit, goldie: { ...kit.goldie, sceneLayouts: { qibla: 'tilt' } } };
+    await applyStudioDesign({ appDir, kit: kitNow, design: { sceneLayouts: { times: 'minimal' } }, scenes, languages: ['en-US'] });
+    expect(parse(await readFile(join(appDir, 'goldie.override.yml'), 'utf8'))).toEqual({
+      sceneLayouts: { qibla: 'tilt', times: 'minimal' },
+    });
+  });
+
+  it('does not pin theme values the generated config already had', async () => {
+    const appDir = await setup();
+    const before = await readFile(join(appDir, 'goldie.override.yml'), 'utf8');
+    await applyStudioDesign({
+      appDir,
+      kit,
+      design: { background: '#F6F3EA', fontFamily: 'Zain', template: 'editorial', sceneLayouts: { qibla: 'hero' } },
+      scenes,
+      languages: ['en-US'],
+    });
+    expect(await readFile(join(appDir, 'goldie.override.yml'), 'utf8')).toBe(before);
+  });
+
+  it('skips and reports a subhead-only edit for a scene with no caption entry', async () => {
+    const appDir = await setup();
+    const arPath = join(appDir, 'screenshots', 'captions', 'ar.yml');
+    const arNoTimes = arYaml.replace('  - id: times\n    headline: مواقيت دقيقة\n', '');
+    await writeFile(arPath, arNoTimes);
+    const res = await applyStudioDesign({
+      appDir,
+      kit,
+      design: { copy: { times: { subhead: { ar: 'فقط عنوان فرعي' } } } },
+      scenes,
+      languages: ['en-US', 'ar'],
+    });
+    expect(res.skippedNoHeadline).toEqual([{ lang: 'ar', id: 'times' }]);
+    expect(await readFile(arPath, 'utf8')).toBe(arNoTimes);
+  });
+
+  it('removes apps/<id>/goldie.design.json when nothing is left over', async () => {
+    const appDir = await setup();
+    await writeFile(join(appDir, 'goldie.design.json'), '{"frames":{"iphone-6.9":"17-pro-blue"}}\n');
+    await applyStudioDesign({ appDir, kit, design: { layout: 'hero' }, scenes, languages: ['en-US'] });
+    await expect(readFile(join(appDir, 'goldie.design.json'))).rejects.toThrow();
+  });
+
   it('rejects a design that is not an object', async () => {
     const appDir = await setup();
-    await expect(applyStudioDesign({ appDir, design: [1], scenes, languages: ['en-US'] })).rejects.toThrow(/goldie.design.json/);
+    await expect(applyStudioDesign({ appDir, kit, design: [1], scenes, languages: ['en-US'] })).rejects.toThrow(/goldie.design.json/);
   });
 });
