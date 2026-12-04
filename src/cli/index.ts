@@ -14,6 +14,7 @@ import { publish } from './commands/publish.js';
 import { pull } from './commands/pull.js';
 import { release } from './commands/release.js';
 import { rollout } from './commands/rollout.js';
+import { screenshots } from './commands/screenshots.js';
 import { buildDeps, type CliDeps } from './deps.js';
 import { CliRefusal, printError, type Ctx } from './output.js';
 
@@ -59,6 +60,13 @@ export async function runCli(argv: string[], o: { cwd?: string; deps?: Partial<C
     .argument('<app>').option('--app-repo <path>', 'local checkout of the app (default: ~/.config/storehub/paths.yml)')
     .option('--lang <lang>', 'only this Play language')
     .action(action((c, app: string, opts: { appRepo?: string; lang?: string }) => graphics(c, app, opts)));
+  program.command('screenshots').description('capture Play screenshots with Goldie into the hub (writes files only)')
+    .argument('<app>').option('--apk <path>', 'a release APK of the app')
+    .option('--app-repo <path>', 'local checkout of the app (default: ~/.config/storehub/paths.yml)')
+    .option('--lang <lang>', 'only this Play language')
+    .option('--draft-captions', 'draft the caption files with the model; no capture')
+    .option('--studio', 'open the Goldie studio, then apply what you saved')
+    .action(action((c, app: string, opts: { apk?: string; appRepo?: string; lang?: string; draftCaptions?: boolean; studio?: boolean }) => screenshots(c, app, opts)));
   program.command('internal').description('record a build and attach tester notes (internal lane)')
     .requiredOption('--payload <json>', 'the build event').action(action((c, opts: { payload: string }) => internal(c, opts.payload)));
   program.command('release').description('open the release PR for a tested build')
