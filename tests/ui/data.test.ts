@@ -132,6 +132,21 @@ describe('getDashboardData', () => {
     expect(app.live.state?.images).toBeUndefined();
   });
 
+  it('agrees with storehub check on scenes.yml: the add stub is not adopted, an invalid list is scenes-invalid', async () => {
+    const s = await setup();
+    const dir = join(s.hubDir, 'apps/muazzin/screenshots');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'scenes.yml'), 'scenes: []\n');
+    const stub = (await getDashboardData(s.deps, {})).apps[0]!;
+    expect(stub.issues.filter((i) => i.code.startsWith('scene') || i.code.startsWith('caption'))).toEqual([]);
+    await writeFile(join(dir, 'scenes.yml'), 'scenes:\n  - { id: Bad Id, flow: x, note: y }\n');
+    const bad = (await getDashboardData(s.deps, {})).apps[0]!;
+    expect(bad.issues.filter((i) => i.code === 'scenes-invalid')).toHaveLength(1);
+    await writeFile(join(dir, 'scenes.yml'), 'scenes:\n  - { id: home, flow: home.yml, note: Home }\n');
+    const missing = (await getDashboardData(s.deps, {})).apps[0]!;
+    expect(missing.issues.some((i) => i.code === 'caption-missing')).toBe(true);
+  });
+
   it('isolates a broken app and 404s an unknown one', async () => {
     const s = await setup();
     await mkdir(join(s.hubDir, 'apps/broken'), { recursive: true });

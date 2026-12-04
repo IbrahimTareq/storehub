@@ -12,7 +12,7 @@ import { readPlayListings } from '../content/listing.js';
 import { diffPlay, type PlayDiff } from '../diff/diff.js';
 import { readLiveState } from '../play/state.js';
 import type { ImageType, Issue, Lang, PlayListings, PlayLiveState, ReleaseStatus, TrackRelease } from '../types.js';
-import { checkCaptions, readCaptions, readScenes, type CaptionFile } from '../visuals/captions.js';
+import { captionIssuesForApp } from '../visuals/captions.js';
 
 export type RepoImagesView = Record<Lang, Partial<Record<ImageType, { file: string; sha256: string }[]>>>;
 export interface TrackSummary { versionCodes: string[]; status: ReleaseStatus; userFraction?: number; name?: string }
@@ -117,19 +117,8 @@ async function buildApp(d: CliDeps, appId: string, refresh: boolean): Promise<Ap
   const issues: Issue[] = [
     ...checkPlayContent({ listings, requiredLanguages: play.languages, brand }),
     ...(await checkPlayImages(appDir, { languages: play.languages, defaultLanguage: play.defaultLanguage, enabled: imageTypes })),
+    ...(await captionIssuesForApp(appDir, play.languages)),
   ];
-  try {
-    const scenes = await readScenes(appDir);
-    const byLang: Record<Lang, CaptionFile> = {};
-    for (const lang of play.languages) byLang[lang] = await readCaptions(appDir, lang);
-    issues.push(...checkCaptions(scenes, byLang, play.languages));
-  } catch (e) {
-    // No scenes.yml: the app has not set up screenshots, nothing to check.
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-      issues.push({ level: 'error', code: 'scenes-invalid', field: 'captions', message: messageOf(e) });
-    }
-  }
-
   const live = await readLiveCached(
     app.id,
     async () => readLiveState(await d.playClient(play.packageName), ['internal', 'production'], imagesSetUp ? { images: imageTypes } : {}),

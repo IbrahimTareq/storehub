@@ -64,6 +64,17 @@ describe('storehub check', () => {
     expect(bad.stdout).toContain('caption-missing');
   });
 
+  it('reports scenes-invalid for an invalid scenes.yml, the same issue the dashboard shows', async () => {
+    const h = await cliHarness();
+    const dir = join(h.hubDir, 'apps', 'muazzin', 'screenshots');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'scenes.yml'), 'scenes:\n  - { id: Bad Id, flow: x, note: y }\n');
+    const r = await h.run('check', '--json');
+    expect(r.code).toBe(1);
+    const j = JSON.parse(r.stdout) as { apps: { issues: { code: string; field: string }[] }[] };
+    expect(j.apps[0]!.issues.filter((i) => i.code === 'scenes-invalid')).toEqual([expect.objectContaining({ field: 'scenes' })]);
+  });
+
   it("checks the pending release's notes", async () => {
     const h = await cliHarness();
     await writeRelease(h.hubDir, 'muazzin', {

@@ -40,6 +40,30 @@ export async function readScenes(appDir: string): Promise<Scenes> {
   return parsed.data;
 }
 
+/**
+ * Caption issues for an app, the one rule `storehub check` and the dashboard share: a missing scenes.yml
+ * or an empty list (the `add` stub) is a hub that has not adopted screenshots, so no issues; an invalid
+ * file is one `scenes-invalid` error; otherwise the caption checks.
+ */
+export async function captionIssuesForApp(appDir: string, languages: Lang[]): Promise<Issue[]> {
+  let raw: unknown;
+  try {
+    raw = parse(await readFile(scenesPath(appDir), 'utf8'));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    return [{ level: 'error', code: 'scenes-invalid', field: 'scenes', message: `screenshots/scenes.yml is invalid: ${e instanceof Error ? e.message : String(e)}` }];
+  }
+  const list = (raw as { scenes?: unknown } | null)?.scenes;
+  if (list === undefined || list === null || (Array.isArray(list) && list.length === 0)) return [];
+  const scenes = Scenes.safeParse(raw);
+  if (!scenes.success) {
+    return [{ level: 'error', code: 'scenes-invalid', field: 'scenes', message: `screenshots/scenes.yml is invalid: ${scenes.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}` }];
+  }
+  const byLang: Record<Lang, CaptionFile> = {};
+  for (const lang of languages) byLang[lang] = await readCaptions(appDir, lang);
+  return checkCaptions(scenes.data, byLang, languages);
+}
+
 export async function readCaptions(appDir: string, lang: Lang): Promise<CaptionFile> {
   try {
     return CaptionFile.parse(parse(await readFile(captionsPath(appDir, lang), 'utf8')));

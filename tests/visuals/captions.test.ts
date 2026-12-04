@@ -1,9 +1,10 @@
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Brand } from '../../src/content/brand.js';
 import {
+  captionIssuesForApp,
   checkCaptions,
   draftCaptions,
   readCaptions,
@@ -164,5 +165,27 @@ describe('caption files', () => {
     expect((await readScenes(dir)).scenes[0]!.id).toBe('home');
     await writeFile(join(dir, 'screenshots', 'scenes.yml'), 'scenes:\n  - {id: Bad_ID, flow: f, note: n}\n');
     await expect(readScenes(dir)).rejects.toThrow();
+  });
+});
+
+describe('captionIssuesForApp', () => {
+  const app = async (scenesYml?: string) => {
+    const dir = await mkdtemp(join(tmpdir(), 'storehub-cap-'));
+    if (scenesYml !== undefined) {
+      await mkdir(join(dir, 'screenshots'), { recursive: true });
+      await writeFile(join(dir, 'screenshots', 'scenes.yml'), scenesYml);
+    }
+    return dir;
+  };
+  it('has no issues when scenes.yml is missing or an empty list (not adopted)', async () => {
+    expect(await captionIssuesForApp(await app(), ['en'])).toEqual([]);
+    expect(await captionIssuesForApp(await app('scenes: []\n'), ['en'])).toEqual([]);
+    expect(await captionIssuesForApp(await app(''), ['en'])).toEqual([]);
+  });
+  it('reports one scenes-invalid error for an invalid file, else the caption checks', async () => {
+    const bad = await captionIssuesForApp(await app('scenes:\n  - { id: Bad Id, flow: x, note: y }\n'), ['en']);
+    expect(bad).toEqual([expect.objectContaining({ level: 'error', code: 'scenes-invalid', field: 'scenes' })]);
+    const missing = await captionIssuesForApp(await app('scenes:\n  - { id: home, flow: x, note: y }\n'), ['en']);
+    expect(missing).toEqual([expect.objectContaining({ code: 'caption-missing', lang: 'en' })]);
   });
 });
