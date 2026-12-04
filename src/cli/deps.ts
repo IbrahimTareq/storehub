@@ -25,6 +25,8 @@ export interface CliDeps {
   github: () => Promise<GitHubClient>;
   model: (hub: HubConfig) => Promise<TextModel>;
   now: () => string;
+  /** Renders HTML to a PNG screenshot; tests inject a stub. Default: Playwright Chromium. */
+  renderHtml?: (html: string) => Promise<Buffer>;
   /** Passed to the lanes; tests inject an instant one. */
   sleep?: (ms: number) => Promise<void>;
 }

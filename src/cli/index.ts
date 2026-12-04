@@ -6,6 +6,7 @@ import { RolloutError } from '../lanes/rollout.js';
 import { add } from './commands/add.js';
 import { check } from './commands/check.js';
 import { connect } from './commands/connect.js';
+import { graphics } from './commands/graphics.js';
 import { diff } from './commands/diff.js';
 import { init } from './commands/init.js';
 import { internal } from './commands/internal.js';
@@ -54,6 +55,10 @@ export async function runCli(argv: string[], o: { cwd?: string; deps?: Partial<C
   program.command('diff').description('compare the hub listing with the live one')
     .argument('<app>').option('--markdown', 'print the PR markdown')
     .action(action((c, app: string, opts: { markdown?: boolean }) => diff(c, app, opts)));
+  program.command('graphics').description('render the Play feature graphic and icon into the hub (writes files only)')
+    .argument('<app>').option('--app-repo <path>', 'local checkout of the app (default: ~/.config/storehub/paths.yml)')
+    .option('--lang <lang>', 'only this Play language')
+    .action(action((c, app: string, opts: { appRepo?: string; lang?: string }) => graphics(c, app, opts)));
   program.command('internal').description('record a build and attach tester notes (internal lane)')
     .requiredOption('--payload <json>', 'the build event').action(action((c, opts: { payload: string }) => internal(c, opts.payload)));
   program.command('release').description('open the release PR for a tested build')

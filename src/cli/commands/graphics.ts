@@ -1,0 +1,112 @@
+import { readFile } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { enabledImageTypes, loadBrandKit } from '../../brand/kit.js';
+import { hasErrors } from '../../check/check.js';
+import { checkPlayImages } from '../../check/images.js';
+import { loadApp } from '../../config/load.js';
+import { resolveAppRepo } from '../../config/paths.js';
+import {
+  ChromiumMissingError,
+  defaultRenderHtml,
+  FeatureCopy,
+  fillFeatureTemplate,
+  renderFeatureGraphic,
+} from '../../visuals/feature-graphic.js';
+import { makePlayIcon } from '../../visuals/icon.js';
+import { CliRefusal, emit, formatIssue, type Ctx } from '../output.js';
+
+const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
+
+async function readCopy(appDir: string): Promise<FeatureCopy> {
+  const path = join(appDir, 'graphics/feature-graphic.yml');
+  try {
+    return FeatureCopy.parse(parse(await readFile(path, 'utf8')) ?? {});
+  } catch (e) {
+    if (missing(e)) throw new CliRefusal(`Missing ${path}. Add a headline (and optional subhead) per language.`);
+    throw e;
+  }
+}
+
+async function iconSource(repo: string): Promise<string> {
+  let icon: unknown;
+  try {
+    icon = (JSON.parse(await readFile(join(repo, 'app.json'), 'utf8')) as { expo?: { icon?: unknown } }).expo?.icon;
+  } catch (e) {
+    if (missing(e)) throw new CliRefusal(`No app.json in ${repo}.`);
+    throw e;
+  }
+  if (typeof icon !== 'string' || !icon) throw new CliRefusal(`${join(repo, 'app.json')} has no expo.icon.`);
+  return resolve(repo, icon);
+}
+
+/** Writes the Play feature graphic and icon under apps/<id>/graphics/play. Never commits. */
+export async function graphics(ctx: Ctx, appId: string, opts: { appRepo?: string; lang?: string }): Promise<number> {
+  const { d } = ctx;
+  const app = await loadApp(d.hubDir, appId);
+  const play = app.stores.play;
+  if (opts.lang && !play.languages.includes(opts.lang)) {
+    throw new CliRefusal(`${opts.lang} is not a Play language of ${appId} (${play.languages.join(', ')}).`);
+  }
+  const appDir = join(d.hubDir, 'apps', app.id);
+  const langs = opts.lang ? [opts.lang] : play.languages;
+  const written: string[] = [];
+  const notes: string[] = [];
+  const out = (lang: string, file: string) => join(appDir, 'graphics/play', lang, file);
+
+  if (app.visuals.play.featureGraphic.enabled) {
+    const kit = await loadBrandKit(d.hubDir, appDir);
+    const copy = await readCopy(appDir);
+    const template = await readFile(kit.featureTemplatePath, 'utf8');
+    for (const lang of langs) {
+      const headline = copy.headline[lang];
+      if (!headline) {
+        notes.push(`! ${lang}: no headline in graphics/feature-graphic.yml, skipped`);
+        continue;
+      }
+      const html = fillFeatureTemplate(template, {
+        kit, lang, headline, ...(copy.subhead?.[lang] ? { subhead: copy.subhead[lang]! } : {}),
+      });
+      try {
+        await renderFeatureGraphic(html, out(lang, 'featureGraphic.png'), {
+          background: kit.tokens.colors.background,
+          render: d.renderHtml ?? defaultRenderHtml,
+        });
+      } catch (e) {
+        if (e instanceof ChromiumMissingError) throw new CliRefusal(e.message);
+        throw e;
+      }
+      written.push(`graphics/play/${lang}/featureGraphic.png`);
+    }
+  }
+
+  if (!opts.lang || opts.lang === play.defaultLanguage) {
+    let repo: string;
+    try {
+      repo = await resolveAppRepo(app.id, opts.appRepo);
+    } catch (e) {
+      throw new CliRefusal((e as Error).message);
+    }
+    try {
+      await makePlayIcon(await iconSource(repo), out(play.defaultLanguage, 'icon.png'));
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith('Icon source')) throw new CliRefusal(e.message);
+      throw e;
+    }
+    written.push(`graphics/play/${play.defaultLanguage}/icon.png`);
+  }
+
+  // Screenshots are `storehub screenshots`' job, so their absence is not a graphics failure.
+  const issues = (await checkPlayImages(appDir, {
+    languages: play.languages,
+    defaultLanguage: play.defaultLanguage,
+    enabled: enabledImageTypes(app),
+  })).filter((i) => !i.field.endsWith('phoneScreenshots'));
+  const ok = !hasErrors(issues);
+  emit(ctx, { ok, written, issues }, [
+    ...written.map((w) => `✓ wrote ${relative(d.hubDir, join(appDir, w))}`),
+    ...notes,
+    ...issues.map(formatIssue),
+  ]);
+  return ok ? 0 : 1;
+}
