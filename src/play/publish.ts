@@ -1,11 +1,24 @@
+import { readFile } from 'node:fs/promises';
+import { extname } from 'node:path';
+import type { RepoImages } from '../content/images.js';
 import type { PlayDiff } from '../diff/diff.js';
-import type { Lang, PlayListing, PlayListings, TrackName, TrackRelease } from '../types.js';
+import type { ImageType, Lang, PlayListing, PlayListings, TrackName, TrackRelease } from '../types.js';
 import type { PlayClient } from './client.js';
 
 export interface PublishPlan {
   listings: { lang: Lang; listing: PlayListing }[];
   trackUpdates: { track: TrackName; releases: TrackRelease[] }[];
+  /** Each entry replaces every live image of that language and type with `files` (absolute paths), in order. */
+  images: { lang: Lang; type: ImageType; files: string[] }[];
   changesNotSentForReview: boolean;
+}
+
+const CONTENT_TYPES: Record<string, 'image/png' | 'image/jpeg'> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
+
+function contentType(file: string): 'image/png' | 'image/jpeg' {
+  const t = CONTENT_TYPES[extname(file).toLowerCase()];
+  if (!t) throw new Error(`Cannot upload ${file}: only .png, .jpg and .jpeg images are supported`);
+  return t;
 }
 
 export function planFromDiff(diff: PlayDiff, repo: PlayListings): PublishPlan['listings'] {
@@ -19,16 +32,31 @@ export function planFromDiff(diff: PlayDiff, repo: PlayListings): PublishPlan['l
   return out;
 }
 
+export function planImages(diff: PlayDiff, repo: RepoImages): PublishPlan['images'] {
+  return diff.imageChanges.map(({ lang, type }) => {
+    const imgs = repo[lang]?.[type];
+    if (!imgs?.length) throw new Error(`Diff lists ${lang} ${type} but the repo has no ${type} images for it`);
+    return { lang, type, files: imgs.map((i) => i.path) };
+  });
+}
+
 export async function applyPlan(
   play: PlayClient,
   plan: PublishPlan,
   o: { dryRun: boolean },
 ): Promise<{ committed: boolean; editId: string }> {
-  if (plan.listings.length === 0 && plan.trackUpdates.length === 0) return { committed: false, editId: '' };
+  if (plan.listings.length === 0 && plan.trackUpdates.length === 0 && plan.images.length === 0) {
+    return { committed: false, editId: '' };
+  }
   const id = await play.openEdit();
   let deleting = false;
   try {
     for (const { lang, listing } of plan.listings) await play.putListing(id, lang, listing);
+    // After the listings, so a new language's listing exists before its images.
+    for (const { lang, type, files } of plan.images) {
+      await play.deleteAllImages(id, lang, type);
+      for (const f of files) await play.uploadImage(id, lang, type, await readFile(f), contentType(f));
+    }
     for (const { track, releases } of plan.trackUpdates) await play.putTrack(id, track, releases);
     await play.validateEdit(id);
     if (o.dryRun) {

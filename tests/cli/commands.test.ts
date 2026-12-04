@@ -6,7 +6,9 @@ import type { Ledger, ReleaseFile } from '../../src/config/schema.js';
 import { readPlayListings } from '../../src/content/listing.js';
 import { writeNotes } from '../../src/content/notes.js';
 import type { PlayLiveState, TrackRelease } from '../../src/types.js';
+import { imageBaseUrl } from '../../src/cli/commands/publish.js';
 import { cliHarness, type RunCall } from '../helpers/cli.js';
+import { liveImages, validImages, writeImages } from '../helpers/images.js';
 
 const TITLE = 'apps/muazzin/listing/play/en-US/title.txt';
 const changed = (c: RunCall) => (c.cmd === 'git' && c.args[0] === 'diff' ? { code: 1 } : undefined);
@@ -150,12 +152,23 @@ async function publishSetup() {
   await writeLedger(base.hubDir, 'muazzin', LEDGER);
   await writeRelease(base.hubDir, 'muazzin', pending);
   await writeNotes(join(base.hubDir, 'apps', 'muazzin'), '1.0.0', { 'en-US': 'New widget.' });
-  const live = await liveFromFixture(base.hubDir, { production: [{ versionCodes: ['1'], status: 'completed', releaseNotes: { 'en-US': 'First.' } }] });
+  const images = await validImages();
+  await writeImages(join(base.hubDir, 'apps', 'muazzin'), 'en-US', images);
+  const live = {
+    ...(await liveFromFixture(base.hubDir, { production: [{ versionCodes: ['1'], status: 'completed', releaseNotes: { 'en-US': 'First.' } }] })),
+    images: { 'en-US': liveImages(images) },
+  };
   const h = await cliHarness({ hubDir: base.hubDir, live, runner: changed });
   return { h };
 }
 
 describe('storehub publish', () => {
+  it('points image thumbnails at the PR branch, else the commit, else main', () => {
+    expect(imageBaseUrl('o/hub', { GITHUB_HEAD_REF: 'feat/x', GITHUB_SHA: 'abc' })).toBe('https://github.com/o/hub/blob/feat/x');
+    expect(imageBaseUrl('o/hub', { GITHUB_HEAD_REF: '', GITHUB_SHA: 'abc' })).toBe('https://github.com/o/hub/blob/abc');
+    expect(imageBaseUrl('o/hub', {})).toBe('https://github.com/o/hub/blob/main');
+  });
+
   it('publishes, records and commits state and releases with [skip ci]', async () => {
     const { h } = await publishSetup();
     const r = await h.run('publish', '--pr', '4');

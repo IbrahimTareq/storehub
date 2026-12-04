@@ -1,14 +1,17 @@
 import { join } from 'node:path';
+import { enabledImageTypes } from '../brand/kit.js';
 import { checkPlayContent, checkReleaseNotes, hasErrors } from '../check/check.js';
+import { checkPlayImages } from '../check/images.js';
 import { listReleases, loadApp, readLedger, writeLedger, writeRelease } from '../config/load.js';
 import type { AppConfig, LedgerBuild, ReleaseFile } from '../config/schema.js';
 import { readBrand } from '../content/brand.js';
+import { readRepoImages, selectImages } from '../content/images.js';
 import { readPlayListings } from '../content/listing.js';
 import { readNotes } from '../content/notes.js';
-import { diffPlay } from '../diff/diff.js';
+import { diffPlay, renderImagesMarkdown } from '../diff/diff.js';
 import { userFacingCommits } from '../git/commits.js';
 import { findBuild, lastOnTrack, markTrack } from '../ledger/ledger.js';
-import { applyPlan, planFromDiff, type PublishPlan } from '../play/publish.js';
+import { applyPlan, planFromDiff, planImages, type PublishPlan } from '../play/publish.js';
 import { namesVersion, readLiveState } from '../play/state.js';
 import type { Issue, ReleaseNotes, TrackRelease } from '../types.js';
 import { nextVersion } from '../version/version.js';
@@ -89,7 +92,8 @@ async function openBumpPr(
 
 export async function publishApp(
   deps: LaneDeps,
-  o: { appId: string; dryRun: boolean; prNumber?: number },
+  /** `imageBaseUrl` (a GitHub blob URL for the hub at the PR's ref) adds image thumbnails to the PR comment. */
+  o: { appId: string; dryRun: boolean; prNumber?: number; imageBaseUrl?: string },
 ): Promise<{ committed: boolean; summary: string; bumpPrUrl?: string; error?: string }> {
   // 1. Everything that can refuse happens before any edit is opened.
   const app = await loadApp(deps.hubDir, o.appId);
@@ -120,10 +124,16 @@ export async function publishApp(
       throw new PublishError(`Checks failed for ${app.id}:\n${issues.filter((i) => i.level === 'error').map(formatIssue).join('\n')}`);
     }
   };
-  refuseOnErrors(checkPlayContent({ listings, requiredLanguages: play.languages, brand, ...(pendingNotes ? { notes: pendingNotes } : {}) }));
+  const imageTypes = enabledImageTypes(app);
+  refuseOnErrors([
+    ...checkPlayContent({ listings, requiredLanguages: play.languages, brand, ...(pendingNotes ? { notes: pendingNotes } : {}) }),
+    ...(await checkPlayImages(appDir, { languages: play.languages, defaultLanguage: play.defaultLanguage, enabled: imageTypes })),
+  ]);
+  // Only checked images are published: the configured languages and the enabled types.
+  const images = selectImages(await readRepoImages(appDir), play.languages, imageTypes);
 
   // 2. Build the whole plan from the live state.
-  const live = await readLiveState(deps.play, ['production']);
+  const live = await readLiveState(deps.play, ['production'], { images: imageTypes });
   const production = live.tracks.production ?? [];
   // F2: never two releases under one version. The pending build itself may already be live (a re-run records it).
   if (pending && production.some((r) => !r.versionCodes.includes(pending.buildNumber) && namesVersion(r, pending.version))) {
@@ -131,10 +141,11 @@ export async function publishApp(
       `Version ${pending.version} is already live on production for ${app.id}. Merge the version-bump PR on ${app.repo} and ship a new build first.`,
     );
   }
-  const diff = diffPlay(live, { listings });
+  const diff = diffPlay(live, { listings, images });
   const plan: PublishPlan = {
     listings: planFromDiff(diff, listings),
     trackUpdates: [],
+    images: planImages(diff, images),
     changesNotSentForReview: play.changesNotSentForReview,
   };
   const bullets: string[] = [];
@@ -142,6 +153,7 @@ export async function publishApp(
     const langs = plan.listings.map(({ lang }) => (diff.newLanguages.includes(lang) ? `${lang} (new)` : lang));
     bullets.push(`Listing updated: ${langs.join(', ')}`);
   }
+  for (const { lang, type, files } of plan.images) bullets.push(`Images: ${lang} ${type} (${files.length})`);
   if (diff.liveOnlyLanguages.length > 0) {
     bullets.push(`Live on Play but not in the repo, left alone: ${diff.liveOnlyLanguages.join(', ')}`);
   }
@@ -192,7 +204,7 @@ export async function publishApp(
   }
 
   // 3. One edit for everything (applyPlan opens none for an empty plan).
-  const storeUnchanged = plan.listings.length === 0 && plan.trackUpdates.length === 0;
+  const storeUnchanged = plan.listings.length === 0 && plan.trackUpdates.length === 0 && plan.images.length === 0;
   const result = await applyPlan(deps.play, plan, { dryRun: o.dryRun });
   const head = storeUnchanged
     ? alreadyLive
@@ -236,8 +248,9 @@ export async function publishApp(
 
   let summary = [head, ...bullets.map((b) => `- ${b}`)].join('\n');
   if (o.prNumber !== undefined) {
+    const imagesMd = renderImagesMarkdown(app.id, diff, o.imageBaseUrl);
     try {
-      await deps.github.commentOnPullRequest(deps.hub.hubRepo, o.prNumber, summary);
+      await deps.github.commentOnPullRequest(deps.hub.hubRepo, o.prNumber, imagesMd ? `${summary}\n\n${imagesMd}` : summary);
     } catch (e) {
       // The store is already changed; a failed comment must not report the publish as failed.
       summary += `\n- Comment on PR #${o.prNumber} failed: ${message(e)}`;

@@ -97,7 +97,7 @@ export async function handleBuild(
   const updated = releases.map((r) => (r.versionCodes.includes(e.buildNumber) ? { ...r, releaseNotes: notes } : r));
   await applyPlan(
     deps.play,
-    { listings: [], trackUpdates: [{ track: 'internal', releases: updated }], changesNotSentForReview: app.stores.play.changesNotSentForReview },
+    { listings: [], trackUpdates: [{ track: 'internal', releases: updated }], images: [], changesNotSentForReview: app.stores.play.changesNotSentForReview },
     { dryRun: false },
   );
 

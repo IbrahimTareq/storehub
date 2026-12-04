@@ -1,9 +1,11 @@
 import { join } from 'node:path';
 import { draftNotes } from '../ai/draft-notes.js';
+import { enabledImageTypes } from '../brand/kit.js';
 import { checkPlayContent, hasErrors } from '../check/check.js';
 import { listReleases, loadApp, readLedger, readRelease, serializeRelease } from '../config/load.js';
 import type { ReleaseFile } from '../config/schema.js';
 import { readBrand } from '../content/brand.js';
+import { readRepoImages, selectImages } from '../content/images.js';
 import { serializeNotes } from '../content/notes.js';
 import { readPlayListings } from '../content/listing.js';
 import { diffPlay, renderDiffMarkdown } from '../diff/diff.js';
@@ -16,7 +18,8 @@ export class ReleaseError extends Error {}
 
 export async function prepareRelease(
   deps: LaneDeps,
-  o: { appId: string; buildNumber?: string; dryRun?: boolean },
+  /** `imageBaseUrl` (a GitHub blob URL for the hub) adds image thumbnails to the PR body. */
+  o: { appId: string; buildNumber?: string; dryRun?: boolean; imageBaseUrl?: string },
 ): Promise<{ prUrl?: string; version: string; buildNumber: string; issues: Issue[]; body: string }> {
   const app = await loadApp(deps.hubDir, o.appId);
   const ledger = await readLedger(deps.hubDir, o.appId);
@@ -38,7 +41,8 @@ export async function prepareRelease(
   const pending = (await listReleases(deps.hubDir, o.appId)).find((r) => r.status === 'pending');
   if (pending) throw new ReleaseError(`A release for ${app.id} is already pending (${pending.version}). Merge or close its PR first.`);
 
-  const live = await readLiveState(deps.play, ['production']);
+  const imageTypes = enabledImageTypes(app);
+  const live = await readLiveState(deps.play, ['production'], { images: imageTypes });
   if ((live.tracks.production ?? []).some((r) => namesVersion(r, version))) {
     throw new ReleaseError(
       `Version ${version} is already live on production for ${app.id}. Merge the version-bump PR on ${app.repo} and ship a new build first.`,
@@ -53,7 +57,8 @@ export async function prepareRelease(
   const drafted = await draftNotes({ model: deps.model, commits, languages: play.languages, audience: 'public', brand });
 
   const listings = await readPlayListings(appDir);
-  const diff = diffPlay(live, { listings });
+  const images = selectImages(await readRepoImages(appDir), play.languages, imageTypes);
+  const diff = diffPlay(live, { listings, images });
   const issues = [
     ...checkPlayContent({ listings, notes: drafted.notes, requiredLanguages: play.languages, brand }),
     ...drafted.issues,
@@ -72,7 +77,11 @@ export async function prepareRelease(
 
   const body = [
     ...(hasErrors(issues) ? ['**Checks failed — this PR cannot be merged until the errors below are fixed.**', ''] : []),
-    renderDiffMarkdown(app.id, diff, { notes: { version, notes: drafted.notes }, issues }).trimEnd(),
+    renderDiffMarkdown(app.id, diff, {
+      notes: { version, notes: drafted.notes },
+      issues,
+      ...(o.imageBaseUrl ? { imageBaseUrl: o.imageBaseUrl } : {}),
+    }).trimEnd(),
     '',
     // With no production build to compare against, compareCommits returns the last 50 commits.
     ...(base === null ? ['> First storehub release: notes were drafted from the last 50 commits — review them carefully.', ''] : []),

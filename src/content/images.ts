@@ -58,3 +58,16 @@ export async function readRepoImages(appDir: string): Promise<RepoImages> {
   }
   return out;
 }
+
+/** Only the given languages and image types: what storehub checks is all it may publish. */
+export function selectImages(images: RepoImages, languages: Lang[], types: ImageType[]): RepoImages {
+  const out: RepoImages = {};
+  for (const lang of languages) {
+    const have = images[lang];
+    if (!have) continue;
+    const picked: Partial<Record<ImageType, RepoImage[]>> = {};
+    for (const t of types) if (have[t]?.length) picked[t] = have[t];
+    out[lang] = picked;
+  }
+  return out;
+}

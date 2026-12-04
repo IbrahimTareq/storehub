@@ -6,6 +6,12 @@ import { CliRefusal, emit, type Ctx } from '../output.js';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Where the hub's committed images are viewable: the PR branch in Actions, else the commit, else main. */
+export function imageBaseUrl(hubRepo: string, env: NodeJS.ProcessEnv = process.env): string {
+  const ref = env.GITHUB_HEAD_REF || env.GITHUB_SHA || 'main';
+  return `https://github.com/${hubRepo}/blob/${ref}`;
+}
+
 /**
  * One app with --app (a refusal exits 1), otherwise every app in turn (failures are collected). Not on
  * a dry-run, the state and release files that changed are committed with [skip ci] and pushed.
@@ -19,13 +25,15 @@ export async function publish(ctx: Ctx, o: { app?: string; dryRun?: boolean; pr?
 
   const work = async (): Promise<PublishHubResult[]> => {
     if (o.app) {
-      const r = await publishApp(await laneDeps(d, o.app), { appId: o.app, ...opts });
+      const deps = await laneDeps(d, o.app);
+      const r = await publishApp(deps, { appId: o.app, ...opts, imageBaseUrl: imageBaseUrl(deps.hub.hubRepo) });
       return [{ appId: o.app, ok: !r.error, summary: r.summary, committed: r.committed, ...(r.error ? { error: r.error } : {}) }];
     }
     const results: PublishHubResult[] = [];
     for (const appId of apps) {
       try {
-        const r = await publishApp(await laneDeps(d, appId), { appId, ...opts });
+        const deps = await laneDeps(d, appId);
+        const r = await publishApp(deps, { appId, ...opts, imageBaseUrl: imageBaseUrl(deps.hub.hubRepo) });
         results.push({ appId, ok: !r.error, summary: r.summary, committed: r.committed, ...(r.error ? { error: r.error } : {}) });
       } catch (e) {
         results.push({ appId, ok: false, summary: `Publish failed for ${appId}: ${message(e)}`, committed: false, error: message(e) });

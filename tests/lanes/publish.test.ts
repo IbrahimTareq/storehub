@@ -1,4 +1,4 @@
-import { chmod, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +13,7 @@ import type { PlayListings, ReleaseNotes, TrackRelease } from '../../src/types.j
 import { createFakeGitHubClient } from '../helpers/fake-github.js';
 import { FakeModel } from '../helpers/fake-model.js';
 import { createFakePlay } from '../helpers/fake-play.js';
+import { liveImages, validImages, writeImages, type ImageSet } from '../helpers/images.js';
 
 const hub: HubConfig = { hubRepo: 'bisicos/store-hub', ai: { provider: 'anthropic', models: { draft: 'd', classify: 'c' } } };
 const NOW = '2026-12-01T00:00:00Z';
@@ -43,6 +44,10 @@ interface SetupOpts {
   liveListings?: (repo: PlayListings) => PlayListings;
   appJson?: string | null;
   appYml?: (s: string) => string;
+  /** The repo's en-US images; defaults to a valid set. */
+  images?: ImageSet;
+  /** Live en-US images; defaults to the repo's. */
+  liveImgs?: ImageSet;
 }
 
 async function setup(o: SetupOpts = {}) {
@@ -54,11 +59,14 @@ async function setup(o: SetupOpts = {}) {
   for (const r of o.releases ?? []) await writeRelease(hubDir, 'muazzin', r);
   for (const [v, n] of Object.entries(o.notes ?? {})) await writeNotes(appDir, v, n);
   const repoListings = await readPlayListings(appDir);
+  const images = o.images ?? (await validImages());
+  await writeImages(appDir, 'en-US', images);
   const production = o.production === undefined ? LIVE_PROD : o.production;
   const fake = createFakePlay({
     details: { defaultLanguage: 'en-US' },
     listings: o.liveListings ? o.liveListings(repoListings) : repoListings,
     tracks: production === null ? {} : { production },
+    images: { 'en-US': liveImages(o.liveImgs ?? images) },
   });
   const appJson = o.appJson === undefined ? APP_JSON : o.appJson;
   const github = createFakeGitHubClient({
@@ -417,5 +425,91 @@ describe('publishApp', () => {
     expect(fail.editsCommitted).toBe(0);
     expect(await snapshot(s.hubDir)).toEqual(before);
     expect(ghCalls(s.github, 'openPullRequest')).toEqual([]);
+  });
+
+  describe('images', () => {
+    const uploads = (f: { calls: { method: string; path: string }[] }) => f.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/upload/'));
+
+    it('refuses before any edit when the default language misses an enabled type', async () => {
+      const set = await validImages();
+      const s = await setup({ ...PENDING, images: { phoneScreenshots: set.phoneScreenshots, icon: set.icon }, liveImgs: set });
+      const e = await publishApp(s.deps, { appId: 'muazzin', dryRun: false }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(PublishError);
+      expect((e as Error).message).toContain('image-missing');
+      expect((e as Error).message).toContain('featureGraphic');
+      expect(s.fake.editsOpened).toBe(0);
+    });
+
+    it('refuses before any edit when an image breaks a Play rule', async () => {
+      const set = await validImages();
+      const s = await setup({ ...PENDING, images: { ...set, icon: [set.featureGraphic[0]!] }, liveImgs: set });
+      await expect(publishApp(s.deps, { appId: 'muazzin', dryRun: false })).rejects.toThrow('image-size');
+      expect(s.fake.editsOpened).toBe(0);
+    });
+
+    it('publishes changed screenshots in the same edit as the promotion and leaves unchanged types alone', async () => {
+      const set = await validImages(3);
+      const old = await validImages(2);
+      const s = await setup({ ...PENDING, images: set, liveImgs: { ...set, phoneScreenshots: old.phoneScreenshots } });
+      const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+      expect(r.committed).toBe(true);
+      expect(s.fake.editsCommitted).toBe(1);
+      expect(uploads(s.fake).map((c) => c.path.split('/').at(-1))).toEqual(['phoneScreenshots', 'phoneScreenshots', 'phoneScreenshots']);
+      expect(s.fake.calls.filter((c) => c.method === 'DELETE' && /\/(icon|featureGraphic)$/.test(c.path))).toEqual([]);
+      const committed = s.fake.committed();
+      expect(committed.images?.['en-US']?.phoneScreenshots).toHaveLength(3);
+      expect(committed.tracks.production).toHaveLength(2);
+      expect(r.summary).toContain('- Images: en-US phoneScreenshots (3)');
+    });
+
+    it('dry run with image changes validates and commits nothing', async () => {
+      const set = await validImages(3);
+      const s = await setup({ images: set, liveImgs: { ...set, phoneScreenshots: [] } });
+      const before = s.fake.committed();
+      const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: true });
+      expect(r.committed).toBe(false);
+      expect(s.fake.validateCalls).toBe(1);
+      expect(s.fake.editsCommitted).toBe(0);
+      expect(uploads(s.fake)).toHaveLength(3);
+      expect(s.fake.committed()).toEqual(before);
+      expect(r.summary.split('\n')[0]).toBe('Dry run for muazzin: validated edit, nothing committed.');
+    });
+
+    it('never touches a live type that has no local folder, nor a disabled type', async () => {
+      const set = await validImages();
+      const s = await setup({
+        images: { phoneScreenshots: set.phoneScreenshots, icon: set.icon },
+        liveImgs: { ...set, featureGraphic: [await validImages().then((v) => v.icon[0]!)] },
+        appYml: (y) => `${y}visuals:\n  play:\n    featureGraphic:\n      enabled: false\n`,
+      });
+      const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+      expect(r).toEqual({ committed: false, summary: 'No changes for muazzin.' });
+      expect(s.fake.calls.filter((c) => c.path.endsWith('/featureGraphic'))).toEqual([]);
+    });
+
+    it('adds the Images section with thumbnails to the PR comment', async () => {
+      const set = await validImages(3);
+      const s = await setup({ images: set, liveImgs: { ...set, phoneScreenshots: set.phoneScreenshots.slice(0, 2) } });
+      const r = await publishApp(s.deps, {
+        appId: 'muazzin', dryRun: true, prNumber: 5, imageBaseUrl: 'https://github.com/bisicos/store-hub/blob/feat',
+      });
+      const body = ghCalls(s.github, 'commentOnPullRequest')[0]!.args[2] as string;
+      expect(body.startsWith(r.summary)).toBe(true);
+      expect(body).toContain('en-US phoneScreenshots: 2 → 3 (1 changed)');
+      expect(body).toContain('https://github.com/bisicos/store-hub/blob/feat/apps/muazzin/graphics/play/en-US/phoneScreenshots/03.png?raw=true');
+    });
+
+    it('writes nothing about images to hub files after a commit', async () => {
+      const set = await validImages(3);
+      const s = await setup({ images: set, liveImgs: { ...set, phoneScreenshots: [] } });
+      const tree = async () => {
+        const files = (await readdir(s.hubDir, { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
+        return Promise.all(files.map(async (e) => [join(e.parentPath, e.name), await readFile(join(e.parentPath, e.name), 'utf8')]));
+      };
+      const before = await tree();
+      const r = await publishApp(s.deps, { appId: 'muazzin', dryRun: false });
+      expect(r.committed).toBe(true);
+      expect(await tree()).toEqual(before);
+    });
   });
 });

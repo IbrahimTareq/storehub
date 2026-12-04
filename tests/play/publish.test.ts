@@ -1,9 +1,15 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { RepoImages } from '../../src/content/images.js';
 import { diffPlay } from '../../src/diff/diff.js';
 import { createPlayClient } from '../../src/play/client.js';
-import { applyPlan, planFromDiff, type PublishPlan } from '../../src/play/publish.js';
+import { applyPlan, planFromDiff, planImages, type PublishPlan } from '../../src/play/publish.js';
 import type { PlayListing, PlayLiveState, TrackRelease } from '../../src/types.js';
-import { createFakePlay, type FakePlayOpts } from '../helpers/fake-play.js';
+import { createFakePlay, type FakeInitial, type FakePlayOpts } from '../helpers/fake-play.js';
+import { makePng } from '../helpers/png.js';
 
 const L = (t: string): PlayListing => ({ title: t, shortDescription: `${t}-s`, fullDescription: `${t}-f` });
 const initial: PlayLiveState = {
@@ -23,6 +29,7 @@ function setup(opts?: FakePlayOpts) {
 const plan: PublishPlan = {
   listings: [{ lang: 'en-US', listing: L('New') }, { lang: 'de-DE', listing: L('De') }],
   trackUpdates: [{ track: 'production', releases: [rel] }],
+  images: [],
   changesNotSentForReview: false,
 };
 
@@ -86,7 +93,7 @@ describe('applyPlan', () => {
 
   it('commits a track-only plan', async () => {
     const { fake, play } = setup();
-    const r = await applyPlan(play, { listings: [], trackUpdates: plan.trackUpdates, changesNotSentForReview: false }, { dryRun: false });
+    const r = await applyPlan(play, { listings: [], trackUpdates: plan.trackUpdates, images: [], changesNotSentForReview: false }, { dryRun: false });
     expect(r.committed).toBe(true);
     expect(fake.committed().tracks.production?.[0]?.versionCodes).toEqual(['8']);
   });
@@ -100,7 +107,7 @@ describe('applyPlan', () => {
 
   it('does not open an edit for an empty plan', async () => {
     const { fake, play } = setup();
-    const r = await applyPlan(play, { listings: [], trackUpdates: [], changesNotSentForReview: false }, { dryRun: false });
+    const r = await applyPlan(play, { listings: [], trackUpdates: [], images: [], changesNotSentForReview: false }, { dryRun: false });
     expect(r).toEqual({ committed: false, editId: '' });
     expect(fake.editsOpened).toBe(0);
   });
@@ -108,7 +115,7 @@ describe('applyPlan', () => {
 
 describe('planFromDiff', () => {
   it('throws when the diff names a language the repo lacks', () => {
-    const diff = { listingChanges: [], newLanguages: ['de-DE'], liveOnlyLanguages: [] };
+    const diff = { listingChanges: [], newLanguages: ['de-DE'], liveOnlyLanguages: [], imageChanges: [] };
     expect(() => planFromDiff(diff, {})).toThrow('Diff lists language de-DE but the repo has no listing for it');
   });
 
@@ -123,9 +130,105 @@ describe('planFromDiff', () => {
     ]);
 
     const { fake, play } = setup();
-    await applyPlan(play, { listings, trackUpdates: [], changesNotSentForReview: false }, { dryRun: false });
+    await applyPlan(play, { listings, trackUpdates: [], images: [], changesNotSentForReview: false }, { dryRun: false });
     const c = fake.committed();
     expect(c.listings['fr-FR']).toEqual(L('Fr'));
     expect(c.listings['en-US']).toEqual(repo['en-US']);
+  });
+});
+
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+describe('applyPlan with images', () => {
+  async function imageSetup(opts?: FakePlayOpts) {
+    const dir = await mkdtemp(join(tmpdir(), 'storehub-img-'));
+    const old = [await makePng(320, 640), await makePng(330, 660)];
+    const icon = await makePng(512, 512);
+    const init: FakeInitial = {
+      ...initial,
+      images: { 'en-US': { phoneScreenshots: old.map((bytes) => ({ bytes })), icon: [{ bytes: icon }] } },
+    };
+    const fake = createFakePlay(init, opts);
+    const play = createPlayClient({ serviceAccountJson: '{}', packageName: 'com.x', fetch: fake.fetch, getAccessToken: async () => 't' });
+    const shots = [await makePng(340, 680), await makePng(350, 700), await makePng(360, 720, { format: 'jpeg' })];
+    const files = [join(dir, '01.png'), join(dir, '02.png'), join(dir, '03.jpg')];
+    for (const [i, f] of files.entries()) await writeFile(f, shots[i]!);
+    const imgPlan: PublishPlan = {
+      listings: [{ lang: 'en-US', listing: L('New') }],
+      trackUpdates: [],
+      images: [{ lang: 'en-US', type: 'phoneScreenshots', files }],
+      changesNotSentForReview: false,
+    };
+    return { fake, play, shots, icon, imgPlan, before: fake.committed() };
+  }
+
+  it('replaces the planned type inside the one edit and leaves other live types alone', async () => {
+    const { fake, play, shots, icon, imgPlan } = await imageSetup();
+    const r = await applyPlan(play, imgPlan, { dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(fake.editsOpened).toBe(1);
+    expect(fake.editsCommitted).toBe(1);
+    const c = fake.committed();
+    expect(c.listings['en-US']?.title).toBe('New');
+    expect(c.images?.['en-US']?.phoneScreenshots?.map((i) => i.sha256)).toEqual(shots.map(sha));
+    expect(c.images?.['en-US']?.icon?.map((i) => i.sha256)).toEqual([sha(icon)]);
+
+    const img = fake.calls.filter((q) => q.path.includes('/phoneScreenshots'));
+    expect(img.map((q) => q.method)).toEqual(['DELETE', 'POST', 'POST', 'POST']);
+    expect(img.slice(1).map((q) => q.headers['content-type'])).toEqual(['image/png', 'image/png', 'image/jpeg']);
+    const at = (pred: (q: { method: string; path: string }) => boolean) => fake.calls.findIndex(pred);
+    expect(at((q) => q.method === 'PUT' && q.path.includes('/listings/'))).toBeLessThan(img[0]!.callIndex);
+    expect(img.at(-1)!.callIndex).toBeLessThan(at((q) => q.path.endsWith(':validate')));
+    expect(fake.calls.some((q) => q.method === 'DELETE' && q.path.endsWith('/icon'))).toBe(false);
+  });
+
+  it('commits nothing when the second upload fails', async () => {
+    let ups = 0;
+    const { fake, play, imgPlan, before } = await imageSetup({
+      failOn: (q) => (q.method === 'POST' && q.path.startsWith('/upload/') && ++ups === 2 ? { status: 500 } : undefined),
+    });
+    await expect(applyPlan(play, imgPlan, { dryRun: false })).rejects.toMatchObject({ status: 500 });
+    expect(fake.editsCommitted).toBe(0);
+    expect(fake.editsDeleted).toBe(1);
+    expect(fake.committed()).toEqual(before);
+  });
+
+  it('opens an edit for an images-only plan', async () => {
+    const { fake, play, shots, imgPlan } = await imageSetup();
+    const r = await applyPlan(play, { ...imgPlan, listings: [] }, { dryRun: false });
+    expect(r.committed).toBe(true);
+    expect(fake.committed().images?.['en-US']?.phoneScreenshots?.map((i) => i.sha256)).toEqual(shots.map(sha));
+  });
+
+  it('dry run uploads into the edit, validates and deletes it', async () => {
+    const { fake, play, imgPlan, before } = await imageSetup();
+    const r = await applyPlan(play, imgPlan, { dryRun: true });
+    expect(r.committed).toBe(false);
+    expect(fake.validateCalls).toBe(1);
+    expect(fake.editsCommitted).toBe(0);
+    expect(fake.committed()).toEqual(before);
+  });
+
+  it('refuses a file type it cannot name, and deletes the edit', async () => {
+    const { fake, play, imgPlan } = await imageSetup();
+    const bad = { ...imgPlan, images: [{ lang: 'en-US', type: 'icon' as const, files: ['/x/icon.webp'] }] };
+    await expect(applyPlan(play, bad, { dryRun: false })).rejects.toThrow('icon.webp');
+    expect(fake.editsCommitted).toBe(0);
+    expect(fake.editsDeleted).toBe(1);
+  });
+});
+
+describe('planImages', () => {
+  it('maps each change to the repo files in order', () => {
+    const repo: RepoImages = { 'en-US': { phoneScreenshots: [{ path: '/a/02.png', sha256: 'b' }, { path: '/a/01.png', sha256: 'a' }] } };
+    const live: PlayLiveState = { ...initial, images: { 'en-US': { phoneScreenshots: [] } } };
+    expect(planImages(diffPlay(live, { listings: initial.listings, images: repo }), repo)).toEqual([
+      { lang: 'en-US', type: 'phoneScreenshots', files: ['/a/02.png', '/a/01.png'] },
+    ]);
+  });
+
+  it('throws when the diff names images the repo lacks', () => {
+    const diff = { listingChanges: [], newLanguages: [], liveOnlyLanguages: [], imageChanges: [{ lang: 'de-DE', type: 'icon' as const, live: [], repo: ['x'] }] };
+    expect(() => planImages(diff, {})).toThrow('Diff lists de-DE icon but the repo has no icon images for it');
   });
 });

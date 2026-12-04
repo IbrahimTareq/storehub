@@ -11,6 +11,7 @@ import type { PlayLiveState, TrackRelease } from '../../src/types.js';
 import { createFakeGitHubClient } from '../helpers/fake-github.js';
 import { FakeModel } from '../helpers/fake-model.js';
 import { createFakePlay } from '../helpers/fake-play.js';
+import { validImages, writeImages } from '../helpers/images.js';
 
 const hub: HubConfig = { hubRepo: 'bisicos/store-hub', ai: { provider: 'anthropic', models: { draft: 'd', classify: 'c' } } };
 const NOW = '2026-11-24T00:00:00Z';
@@ -66,6 +67,14 @@ describe('prepareRelease', () => {
     expect(pr.title).toBe('Release Muazzin 1.1.0');
     expect(pr.repo).toBe('bisicos/store-hub');
     expect(ghCalls(s.github, 'compareCommits')[0]!.args).toEqual(['bisicos/muazzin', 'c0', 'c2']);
+  });
+
+  it('puts the Images section with thumbnails in the body', async () => {
+    await writeImages(join(s.deps.hubDir, 'apps', 'muazzin'), 'en-US', await validImages());
+    const r = await prepareRelease(s.deps, { appId: 'muazzin', dryRun: true, imageBaseUrl: 'https://github.com/bisicos/store-hub/blob/main' });
+    expect(r.body).toContain('en-US phoneScreenshots: 0 → 2 (2 changed)');
+    expect(r.body).toContain('en-US icon: 0 → 1 (1 changed)');
+    expect(r.body).toContain('https://github.com/bisicos/store-hub/blob/main/apps/muazzin/graphics/play/en-US/icon.png?raw=true');
   });
 
   it('puts the rollout line and checklist in the body', async () => {

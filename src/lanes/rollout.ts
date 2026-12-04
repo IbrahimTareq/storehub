@@ -35,7 +35,7 @@ async function apply(
     .map((r) => (r === t.live ? updated : r));
   await applyPlan(
     deps.play,
-    { listings: [], trackUpdates: [{ track: 'production', releases }], changesNotSentForReview: t.app.stores.play.changesNotSentForReview },
+    { listings: [], trackUpdates: [{ track: 'production', releases }], images: [], changesNotSentForReview: t.app.stores.play.changesNotSentForReview },
     { dryRun: false },
   );
   // Only after Play committed, so a failed edit never advances the recorded step.
