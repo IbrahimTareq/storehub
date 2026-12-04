@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -8,13 +8,17 @@ import { makePng } from '../helpers/png.js';
 
 const TEMPLATES = join(import.meta.dirname, '../../templates/hub/brand');
 
-async function setup(o: { icon?: number; copy?: string | null } = {}) {
+async function setup(o: { icon?: number; copy?: string | null; fonts?: boolean } = {}) {
   const h = await cliHarness({
     deps: { renderHtml: async (html: string) => { rendered.push(html); return makePng(1024, 500, { alpha: true }); } },
   });
   const rendered: string[] = [];
   await cp(join(TEMPLATES, 'tokens.yml'), join(h.hubDir, 'brand/tokens.yml'));
   await cp(join(TEMPLATES, 'templates'), join(h.hubDir, 'brand/templates'), { recursive: true });
+  if (o.fonts !== false) {
+    await mkdir(join(h.hubDir, 'brand/fonts'), { recursive: true });
+    for (const f of ['Inter-Bold.ttf', 'Inter-Regular.ttf']) await writeFile(join(h.hubDir, 'brand/fonts', f), 'font');
+  }
   const appDir = join(h.hubDir, 'apps/muazzin');
   await mkdir(join(appDir, 'graphics'), { recursive: true });
   if (o.copy !== null) {
@@ -118,5 +122,37 @@ describe('storehub graphics', () => {
     const r = await h.run('graphics', 'muazzin', '--app-repo', repo);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain(`Could not read ${join(repo, 'app.json')}: `);
+  });
+
+  it('refuses (exit 1) when a font file named in tokens.yml is missing', async () => {
+    const { h, repo } = await setup({ fonts: false });
+    const r = await h.run('graphics', 'muazzin', '--app-repo', repo);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('Font file not found: fonts/Inter-Bold.ttf. Add it to brand/fonts/.');
+  });
+
+  it('refuses (exit 1) when the brand tokens or feature template are missing', async () => {
+    const { h, repo } = await setup();
+    await rm(join(h.hubDir, 'brand/templates'), { recursive: true });
+    const r = await h.run('graphics', 'muazzin', '--app-repo', repo);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('Feature graphic template not found');
+    await rm(join(h.hubDir, 'brand/tokens.yml'));
+    const r2 = await h.run('graphics', 'muazzin', '--app-repo', repo);
+    expect(r2.code).toBe(1);
+    expect(r2.stderr).toContain('Brand tokens not found');
+  });
+
+  it('warns that phone screenshots are missing for the default language, exit code unchanged', async () => {
+    const { h, repo, appDir } = await setup();
+    const warning = "Phone screenshots are missing for en-US; publishing will refuse until you run storehub screenshots. Don't commit graphics/play yet.";
+    const r = await h.run('graphics', 'muazzin', '--app-repo', repo);
+    expect(r.code).toBe(0);
+    expect(r.stdout + r.stderr).toContain(warning);
+    await mkdir(join(appDir, 'graphics/play/en-US/phoneScreenshots'), { recursive: true });
+    await writeFile(join(appDir, 'graphics/play/en-US/phoneScreenshots/01.png'), await makePng(1080, 1920));
+    const r2 = await h.run('graphics', 'muazzin', '--app-repo', repo);
+    expect(r2.code).toBe(0);
+    expect(r2.stdout + r2.stderr).not.toContain('Phone screenshots are missing');
   });
 });

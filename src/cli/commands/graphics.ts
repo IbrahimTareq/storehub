@@ -1,11 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { enabledImageTypes, loadBrandKit } from '../../brand/kit.js';
+import { enabledImageTypes, loadBrandKit, type BrandKit } from '../../brand/kit.js';
 import { hasErrors } from '../../check/check.js';
 import { checkPlayImages } from '../../check/images.js';
 import { loadApp } from '../../config/load.js';
 import { resolveAppRepo } from '../../config/paths.js';
+import { readRepoImages } from '../../content/images.js';
 import {
   ChromiumMissingError,
   defaultRenderHtml,
@@ -55,9 +56,19 @@ export async function graphics(ctx: Ctx, appId: string, opts: { appRepo?: string
   const out = (lang: string, file: string) => join(appDir, 'graphics/play', lang, file);
 
   if (app.visuals.play.featureGraphic.enabled) {
-    const kit = await loadBrandKit(d.hubDir, appDir);
+    let kit: BrandKit;
+    try {
+      kit = await loadBrandKit(d.hubDir, appDir);
+    } catch (e) {
+      throw new CliRefusal(e instanceof Error ? e.message : String(e));
+    }
     const copy = await readCopy(appDir);
-    const template = await readFile(kit.featureTemplatePath, 'utf8');
+    let template: string;
+    try {
+      template = await readFile(kit.featureTemplatePath, 'utf8');
+    } catch (e) {
+      throw new CliRefusal(`Could not read the feature graphic template ${kit.featureTemplatePath}: ${e instanceof Error ? e.message : String(e)}`);
+    }
     for (const lang of langs) {
       const headline = copy.headline[lang];
       if (!headline) {
@@ -97,15 +108,22 @@ export async function graphics(ctx: Ctx, appId: string, opts: { appRepo?: string
   }
 
   // Screenshots are `storehub screenshots`' job, so their absence is not a graphics failure.
-  const issues = (await checkPlayImages(appDir, {
+  const all = await checkPlayImages(appDir, {
     languages: play.languages,
     defaultLanguage: play.defaultLanguage,
     enabled: enabledImageTypes(app),
-  })).filter((i) => !i.field.endsWith('phoneScreenshots'));
+  });
+  const issues = all.filter((i) => !i.field.endsWith('phoneScreenshots'));
+  // ...but publishing refuses without them, so a commit of graphics/play now would only half land.
+  const phoneMissing = (await readRepoImages(appDir))[play.defaultLanguage]?.phoneScreenshots === undefined;
+  const warnings = phoneMissing
+    ? [`Phone screenshots are missing for ${play.defaultLanguage}; publishing will refuse until you run storehub screenshots. Don't commit graphics/play yet.`]
+    : [];
   const ok = !hasErrors(issues);
-  emit(ctx, { ok, written, issues }, [
+  emit(ctx, { ok, written, issues, warnings }, [
     ...written.map((w) => `✓ wrote ${relative(d.hubDir, join(appDir, w))}`),
     ...notes,
+    ...warnings.map((w) => `! ${w}`),
     ...issues.map(formatIssue),
   ]);
   return ok ? 0 : 1;
