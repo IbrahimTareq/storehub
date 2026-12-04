@@ -51,7 +51,8 @@ or download the latest preview build from EAS.
 
 ### Screenshots
 
-1. List the scenes to capture in `apps/<id>/screenshots/scenes.yml` (an id, a Maestro flow and a note each).
+1. List the scenes to capture in `apps/<id>/screenshots/scenes.yml` (an id, a flow and a note each). A flow is
+   an argent flow recorded with Goldie's agent skill; flows live in `apps/<id>/screenshots/flows/`.
 2. Draft the captions: `npx storehub-cli@0.1.0 screenshots <app> --draft-captions`. Review them and set
    `locked: true` on the ones you want kept; locked captions are never overwritten.
 3. Capture: `npx storehub-cli@0.1.0 screenshots <app> --apk <release.apk>`. This runs Goldie and writes the
