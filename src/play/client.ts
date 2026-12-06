@@ -172,9 +172,10 @@ export function createPlayClient(o: {
     },
     async patchDetails(id, d) { await call('PATCH', `${e(id)}/details`, d); },
     async listListings(id) {
-      const r = await call<{ listings?: (PlayListing & { language: string })[] }>('GET', `${e(id)}/listings`);
+      // Play leaves out fields an unfinished listing hasn't filled in; they are empty, not missing.
+      const r = await call<{ listings?: (Partial<PlayListing> & { language: string })[] }>('GET', `${e(id)}/listings`);
       return Object.fromEntries((r.listings ?? []).map((l) => [l.language, {
-        title: l.title, shortDescription: l.shortDescription, fullDescription: l.fullDescription,
+        title: l.title ?? '', shortDescription: l.shortDescription ?? '', fullDescription: l.fullDescription ?? '',
       }]));
     },
     async putListing(id, lang, l) {

@@ -24,6 +24,16 @@ function setup(opts?: Parameters<typeof createFakePlay>[1]) {
 }
 
 describe('play client', () => {
+  it('maps listing fields Play leaves out (an unfinished listing) to empty strings', async () => {
+    const fetch: typeof globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/edits')) return new Response(JSON.stringify({ id: 'e1' }), { status: 200 });
+      return new Response(JSON.stringify({ listings: [{ language: 'en-GB', title: 'Muazzin' }] }), { status: 200 });
+    };
+    const client = createPlayClient({ serviceAccountJson: '{}', packageName: 'p', fetch, getAccessToken: async () => 't' });
+    const id = await client.openEdit();
+    expect((await client.listListings(id))['en-GB']).toEqual({ title: 'Muazzin', shortDescription: '', fullDescription: '' });
+  });
   it('delete leaves committed state untouched', async () => {
     const { fake, client } = setup();
     const id = await client.openEdit();
